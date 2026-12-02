@@ -101,6 +101,9 @@ module Rouge
       /x.freeze
       ATTRS = /\{#{ATTRS_TAIL}/.freeze
 
+      TYPED_OPENER = /(---)( ?)([A-Za-z0-9]+)([ \t]*(?:\n|\z))/.freeze
+      ATTRS_ONLY = /\A(?:#{ATTRS}[ \t]*)+\z/.freeze
+
       # An extension name never ends in `-` or `_` (C2-I-094).
       EXT_NAME = /[a-zA-Z](?:[\w-]*[a-zA-Z0-9])?/.freeze
 
@@ -490,14 +493,10 @@ module Rouge
         mixin :blockopeners
 
         # A typed metadata block after line 1 (C2-B-164, C2-B-232): a column-0
-        # opener below a blank line or an attribute line.
-        rule %r/(?<=\n\n)^(---)( ?)([A-Za-z0-9]+)([ \t]*(?:\n|\z))/ do
-          groups Punctuation, Text, Keyword::Type, Text
-          push :frontmatter
-        end
-        rule %r/^((?:#{ATTRS}[ \t]*\n)+)(---)( ?)([A-Za-z0-9]+)([ \t]*(?:\n|\z))/ do
-          groups Name::Attribute, Punctuation, Text, Keyword::Type, Text
-          push :frontmatter
+        # opener below a blank line or an attribute line. The line above is
+        # read in #typed_opener?, since a rule cannot look behind.
+        rule %r/^(?=#{TYPED_OPENER})/ do
+          typed_opener? ? push(:typedopener) : start_paragraph
         end
 
         # A snippet definition is a one-line block at column 0. Inside a `:::`
@@ -611,6 +610,13 @@ module Rouge
       # A label continues on each line directly below it that is indented
       # past its marker (C2-B-047).
       LABEL_LINE = /\n(?=([ \t]+)[^ \t\n])/.freeze
+
+      state :typedopener do
+        rule TYPED_OPENER do
+          groups Punctuation, Text, Keyword::Type, Text
+          goto :frontmatter
+        end
+      end
 
       state :leaftail do
         rule %r/$/, Text, :pop!
@@ -851,9 +857,9 @@ module Rouge
 
         # The `:name[...]` extension form.
         # A colon directly behind another one starts none, unless that one is
-        # escaped (C2-I-129).
-        rule %r/(?:(?<!:)|(?<=\\:))(:)(#{EXT_NAME})(\[)/ do
-          if (scope = bracket_ahead?)
+        # escaped (C2-I-129); #after_colon? reads the character before.
+        rule %r/(:)(#{EXT_NAME})(\[)/ do
+          if !after_colon? && (scope = bracket_ahead?)
             groups Punctuation, Name::Function, Punctuation
             push :"rolebody_#{scope}"
           else
@@ -1206,6 +1212,22 @@ module Rouge
       # escapes and code spans follows before that block ends; nil otherwise.
       # The brackets of one block are found in one pass and reused, so a run
       # of unclosed openers does not rescan it once each.
+      def after_colon?
+        text = @current_stream.string
+        at = @current_stream.charpos - @current_stream[0].length
+        at.positive? && text[at - 1] == ':' && !(at > 1 && text[at - 2] == '\\')
+      end
+
+      def typed_opener?
+        text = @current_stream.string
+        at = @current_stream.charpos
+        return false unless at > 1 && text[at - 1] == "\n"
+        return true if text[at - 2] == "\n"
+
+        start = text.rindex("\n", at - 2)
+        text[(start ? start + 1 : 0)...(at - 1)].match?(ATTRS_ONLY)
+      end
+
       def continue_label(match)
         token Text, match[0]
         pop! unless match[1].size > @label_indent.to_i
