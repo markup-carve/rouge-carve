@@ -108,7 +108,7 @@ module Rouge
       # whose brackets nest, where an escape or a code span hides a bracket,
       # then glued attribute blocks and nothing else.
       LEAF_REST = begin
-        inner = '`[^`\n]*`|[^\[\]\\\n]|\\.'
+        inner = /`[^`\n]*`|[^\[\]\\\n]|\\./.source
         label = "(?:#{inner})*"
         3.times { label = "(?:#{inner}|\\[#{label}\\])*" }
         /#{label}\](?:#{ATTRS})*[ \t]*$/
@@ -491,8 +491,12 @@ module Rouge
 
         # A typed metadata block after line 1 (C2-B-164, C2-B-232): a column-0
         # opener below a blank line or an attribute line.
-        rule %r/(?<=\n\n|\}\n)^(---)( ?)([A-Za-z0-9]+)([ \t]*(?:\n|\z))/ do
+        rule %r/(?<=\n\n)^(---)( ?)([A-Za-z0-9]+)([ \t]*(?:\n|\z))/ do
           groups Punctuation, Text, Keyword::Type, Text
+          push :frontmatter
+        end
+        rule %r/^((?:#{ATTRS}[ \t]*\n)+)(---)( ?)([A-Za-z0-9]+)([ \t]*(?:\n|\z))/ do
+          groups Name::Attribute, Punctuation, Text, Keyword::Type, Text
           push :frontmatter
         end
 

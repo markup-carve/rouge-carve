@@ -22,6 +22,8 @@ RSpec.describe Rouge::Lexers::Carve do
   it 'hides a bracket in a code span of a leaf label' do
     expect(scoped("::embed[`a]b`]\n", 'Name.Function')).to eq ['embed']
     expect(scoped("::embed[`a]b`]\n", 'Literal.String.Backtick')).to eq ['a]b']
+    expect(scoped("::embed[a\\]b n]\n", 'Name.Function').first).to eq 'embed'
+    expect(lex("::embed[a\\]b n]\n").first).to eq %w[Punctuation ::]
     expect(scoped("::embed[`a]b`]\n", 'Punctuation').last).to end_with(']')
   end
 
@@ -55,6 +57,8 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(tokens).to include(%w[Keyword.Type yaml])
     expect(tokens).to include(['Comment.Special', "author: Ada\n"])
     expect(scoped("Text.\n---yaml\nauthor: Ada\n---\n", 'Keyword.Type')).to be_empty
+    expect(scoped("= heading}\n---yaml\na: b\n---\n", 'Keyword.Type')).to be_empty
+    expect(scoped("Text.\n\n{#ch1}\n---yaml\na: b\n---\n", 'Keyword.Type')).to eq ['yaml']
   end
 
   it 'scopes an ordered task box and every header cell mark' do
