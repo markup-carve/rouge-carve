@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-04
+
 The `carve` lexer highlights Carve 0.2 syntax.
 
 ### Breaking
