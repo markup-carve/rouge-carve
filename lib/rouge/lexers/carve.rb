@@ -80,7 +80,7 @@ module Rouge
 
       tag 'carve'
       aliases 'crv'
-      filenames '*.crv', '*.carve'
+      filenames '*.crv'
       mimetypes 'text/x-carve'
 
       # A leading margin. A byte order mark at the start of a document is not
