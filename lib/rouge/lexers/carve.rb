@@ -101,6 +101,22 @@ module Rouge
       /x.freeze
       ATTRS = /\{#{ATTRS_TAIL}/.freeze
 
+      TYPED_OPENER = /(---)( ?)([A-Za-z0-9]+)([ \t]*(?:\n|\z))/.freeze
+      ATTRS_ONLY = /\A(?:#{ATTRS}[ \t]*)+\z/.freeze
+
+      # An extension name never ends in `-` or `_` (C2-I-094).
+      EXT_NAME = /[a-zA-Z](?:[\w-]*[a-zA-Z0-9])?/.freeze
+
+      # The rest of a leaf extension line after its `[` (C2-B-238): a label
+      # whose brackets nest, where an escape or a code span hides a bracket,
+      # then glued attribute blocks and nothing else.
+      LEAF_REST = begin
+        inner = /`[^`\n]*`|[^\[\]\\\n]|\\./.source
+        label = "(?:#{inner})*"
+        3.times { label = "(?:#{inner}|\\[#{label}\\])*" }
+        /#{label}\](?:#{ATTRS})*[ \t]*$/
+      end
+
       # The same block as a STANDALONE ATTRIBUTE LINE, which may span lines
       # but not a blank one: a blank line ends the block it would attach to.
       # The inline form cannot span lines at all, because an unclosed inline
@@ -185,6 +201,17 @@ module Rouge
         #{MARGIN}(?:!#{LABEL}(?:\([^)\n]*\)|#{LABEL})?|\$\$(`+)[^\n]*?\1)(?:#{ATTRS})?[ \t]*$
       /x.freeze
 
+      # Snippets (C2-B-236, C2-B-237, C2-I-128). A use is `{{`, spaces, `$`
+      # and a name, spaces, `}}`; a tab or any other shape is an include or
+      # text. The marker of a definition holds attribute parts but no id.
+      SNIPPET_NAME = '[A-Za-z0-9_][A-Za-z0-9_-]*'
+      SNIPPET_USE = /(\{\{)( +)(\$#{SNIPPET_NAME})( +)(\}\})/.freeze
+      SNIPPET_PART = /(?:\.[A-Za-z0-9_-]+|:(?:[A-Za-z0-9]{1,8}(?:-[A-Za-z0-9]{1,8})*)?|[A-Za-z_][A-Za-z0-9_-]*=(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\s"'{}|\\]+)|[A-Za-z][A-Za-z0-9_-]*)/.freeze
+      SNIPPET_GLUED = /\{ *#{SNIPPET_PART}(?: +#{SNIPPET_PART})* *\}/.freeze
+      SNIPPET_DEF = %r/^(\{)(\$#{SNIPPET_NAME})((?: +#{SNIPPET_PART})* *)(\})((?:#{SNIPPET_GLUED})*)(:)( )(?=[ \t]*[^ \t\n])/.freeze
+      # A use alone on its line, which is a block of its own.
+      SNIPPET_BLOCK = /#{SNIPPET_USE}(?=[ \t]*$)/.freeze
+
       # The braced inline families: delimiter, content token, state.
       BRACED = {
         '*' => [Generic::Strong, :forcedstrong], '/' => [Generic::Emph, :forcedemph],
@@ -261,6 +288,14 @@ module Rouge
             push_fence(m[2], m[4])
           end
 
+          # The leaf extension line `::name[label]{attrs}`, a block of one
+          # line (C2-B-238).
+          rule %r/#{bol}(#{MARGIN})(::)(#{EXT_NAME})(\[)(?=#{LEAF_REST})/ do
+            groups Text, Punctuation, Name::Function, Punctuation
+            open_block :leaftail
+            push :"rolebody_#{bracket_ahead? || :paragraph}"
+          end
+
           # Container divs. A reserved kind word (note, tip, figure, ...)
           # names a known container; `:::` followed by `|` is the layout form.
           rule %r/#{bol}(#{MARGIN})(:{3,})([ \t]*)([|>\\])([^\n]*)/ do |m|
@@ -275,14 +310,16 @@ module Rouge
           end
 
           # A caption line attaches to the block above or below it.
-          rule %r/(?<!\n\n)#{bol}(#{MARGIN})(\^)( +)(?=[ \t]*[^ \t\n])/ do
+          rule %r/(?<!\n\n)#{bol}(#{MARGIN})(\^)( +)(?=[ \t]*[^ \t\n])/ do |m|
+            @label_indent = m[1].size
             groups Text, Punctuation, Text
             open_block :caption
           end
 
           # Headings. Carve has no setext form, so a `#` run is the only
           # spelling and a trailing `{...}` is NOT an attribute block here.
-          rule %r/#{bol}(#{MARGIN})((?:\#{1,6}|={1,6}))( )(?=[^ \t\n])/ do
+          rule %r/#{bol}(#{MARGIN})((?:\#{1,6}|={1,6}))( )(?=[^ \t\n])/ do |m|
+            @label_indent = m[1].size
             groups Text, Punctuation, Text
             open_block :heading
           end
@@ -455,6 +492,36 @@ module Rouge
 
         mixin :blockopeners
 
+        # A typed metadata block after line 1 (C2-B-164, C2-B-232): a column-0
+        # opener below a blank line or an attribute line. The line above is
+        # read in #typed_opener?, since a rule cannot look behind.
+        rule %r/^(?=#{TYPED_OPENER})/ do
+          typed_opener? ? push(:typedopener) : start_paragraph
+        end
+
+        # A snippet definition is a one-line block at column 0. Inside a `:::`
+        # div it is text, which a per-line rule cannot see.
+        rule SNIPPET_DEF do |m|
+          token Punctuation, m[1]
+          token Name::Variable, m[2]
+          token Name::Attribute, m[3] unless m[3].empty?
+          token Punctuation, m[4]
+          token Name::Attribute, m[5] unless m[5].empty?
+          token Punctuation, m[6]
+          token Text, m[7]
+          push :defline
+        end
+
+        # A use alone on its line is a block of one line, so the line below
+        # starts a new block.
+        rule %r/^(#{MARGIN})#{SNIPPET_BLOCK}/ do
+          groups Text, Punctuation, Text, Name::Variable, Text, Punctuation
+        end
+
+        # A lone snippet use takes no attribute line, so the line above it is
+        # a paragraph of its own (carve#6896).
+        rule %r/^#{MARGIN}(?:#{ATTRS})+[ \t]*(?=\n#{MARGIN}#{SNIPPET_BLOCK})/, Text
+
         # A standalone attribute block, which may span lines indented past its
         # `{` (carve#5080). One that does not is a paragraph.
         rule %r/^(#{MARGIN})(#{ATTRS})(?=[ \t]*\n(?![ \t]*\n)[ \t]*\S)/ do
@@ -540,7 +607,25 @@ module Rouge
         rule %r/[^\n]/, Text
       end
 
+      # A label continues on each line directly below it that is indented
+      # past its marker (C2-B-047).
+      LABEL_LINE = /\n(?=([ \t]+)[^ \t\n])/.freeze
+
+      state :typedopener do
+        rule TYPED_OPENER do
+          groups Punctuation, Text, Keyword::Type, Text
+          goto :frontmatter
+        end
+      end
+
+      state :leaftail do
+        rule %r/$/, Text, :pop!
+        rule ATTRS, Name::Attribute
+        rule %r/[ \t]+/, Text
+      end
+
       state :heading do
+        rule(LABEL_LINE) { |m| continue_label(m) }
         rule %r/$/, Text, :pop!
         mixin :lineverbatim
         mixin :inlinecontent
@@ -557,6 +642,7 @@ module Rouge
       end
 
       state :caption do
+        rule(LABEL_LINE) { |m| continue_label(m) }
         rule %r/$(?!\n[ \t]*\^[ \t])/, Text, :pop!
         rule %r/\n[ \t]*\^[ \t]/, Generic::Subheading
         mixin :lineverbatim
@@ -638,6 +724,13 @@ module Rouge
         end
         rule %r/(`+)([^\n]*?)(\1)/ do
           groups Punctuation, Str::Backtick, Punctuation
+        end
+
+        # A snippet use, before the include directive, which would read its
+        # name as a path. Attribute blocks glued to it are text (C2-I-128).
+        rule %r/#{SNIPPET_USE}((?:#{ATTRS})*)/ do |m|
+          groups Punctuation, Text, Name::Variable, Text, Punctuation
+          token plain_token, m[6] unless m[6].empty?
         end
 
         # The reserved include directive `{{ path #section @key:value }}`
@@ -763,8 +856,10 @@ module Rouge
         end
 
         # The `:name[...]` extension form.
-        rule %r/(:)([a-zA-Z][\w-]*)(\[)/ do
-          if (scope = bracket_ahead?)
+        # A colon directly behind another one starts none, unless that one is
+        # escaped (C2-I-129); #after_colon? reads the character before.
+        rule %r/(:)(#{EXT_NAME})(\[)/ do
+          if !after_colon? && (scope = bracket_ahead?)
             groups Punctuation, Name::Function, Punctuation
             push :"rolebody_#{scope}"
           else
@@ -1117,6 +1212,27 @@ module Rouge
       # escapes and code spans follows before that block ends; nil otherwise.
       # The brackets of one block are found in one pass and reused, so a run
       # of unclosed openers does not rescan it once each.
+      def after_colon?
+        text = @current_stream.string
+        at = @current_stream.charpos - @current_stream[0].length
+        at.positive? && text[at - 1] == ':' && !(at > 1 && text[at - 2] == '\\')
+      end
+
+      def typed_opener?
+        text = @current_stream.string
+        at = @current_stream.charpos
+        return false unless at > 1 && text[at - 1] == "\n"
+        return true if text[at - 2] == "\n"
+
+        start = text.rindex("\n", at - 2)
+        text[(start ? start + 1 : 0)...(at - 1)].match?(ATTRS_ONLY)
+      end
+
+      def continue_label(match)
+        token Text, match[0]
+        pop! unless match[1].size > @label_indent.to_i
+      end
+
       def bracket_ahead?
         stream = @current_stream
         pos = stream.charpos
