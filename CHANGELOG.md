@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixes
+
+- The lexer no longer claims `*.carve` files; `.crv` is the only Carve file extension.
+
 ## [0.2.0] - 2026-12-04
 
 The `carve` lexer highlights Carve 0.2 syntax.

@@ -1,6 +1,6 @@
 # rouge-carve
 
-Rouge lexer for Carve 0.2 syntax. It registers `carve` and `crv` for `.crv` and `.carve` files.
+Rouge lexer for Carve 0.2 syntax. It registers `carve` and `crv` for `.crv` files.
 
 ```ruby
 require 'rouge-carve'
