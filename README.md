@@ -23,7 +23,3 @@ Rouge::Lexer.find('carve')
 - [Documentation index](docs/README.md)
 - [Guide](docs/guide.md)
 - [Development](docs/development.md)
-
-## License
-
-[MIT](LICENSE)
