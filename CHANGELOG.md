@@ -6,11 +6,8 @@
 
 ### Fixes
 
-- Highlight all twelve exact Carve 0.2.1 arrows and standalone comparison signs without coloring prefixes of longer runs.
-
-### Fixes
-
-- The lexer no longer claims `*.carve` files; `.crv` is the only Carve file extension.
+- Highlight all twelve exact Carve 0.2.1 arrows and standalone comparison signs without coloring prefixes of longer runs (#54).
+- The lexer no longer claims `*.carve` files; `.crv` is the only Carve file extension (#50).
 
 ## [0.2.0] - 2026-12-04
 
