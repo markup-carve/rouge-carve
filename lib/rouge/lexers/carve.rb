@@ -233,7 +233,7 @@ module Rouge
       # ordinary content and is emitted as ONE token - without this every
       # content character becomes its own token, which is both noisy and
       # unusable to a consumer asking whether a phrase carries a scope.
-      INLINE_STARTERS = '\\\\%!`${\\[\\^<:@\\#*\\/_~=.\\-'
+      INLINE_STARTERS = '\\\\%!`${\\[\\^<>:@\\#*\\/_~=.\\-'
 
       # A run of content characters, excluding +extra+ as well.
       def self.plain_run(extra = '')
