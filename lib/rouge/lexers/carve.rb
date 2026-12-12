@@ -228,12 +228,13 @@ module Rouge
         '*' => [:strong, Generic::Strong, /[\w*]/, /[\s*]/],
         '/' => [:emph, Generic::Emph, /[\w\/]/, /[\s\/]/]
       }.freeze
+      LINE_BARE_STATES = (BARE.values.map(&:first) + %i[bolditalic italicbold]).freeze
 
       # Characters that can begin an inline construct. A run of anything else is
       # ordinary content and is emitted as ONE token - without this every
       # content character becomes its own token, which is both noisy and
       # unusable to a consumer asking whether a phrase carries a scope.
-      INLINE_STARTERS = '\\\\%!`${\\[\\^<:@\\#*\\/_~=.\\-'
+      INLINE_STARTERS = '\\\\%!`${\\[\\^<>:@\\#*\\/_~=.\\-'
 
       # A run of content characters, excluding +extra+ as well.
       def self.plain_run(extra = '')
@@ -888,10 +889,27 @@ module Rouge
         rule %r/(?<![\w\/])@(?=[\w.-]*?[A-Za-z])[\w][\w.-]*/, Name::Variable::Magic
         rule %r/(?<![\w&])\#(?=[\w-]*?[A-Za-z])[\w][\w-]*/, Name::Variable::Instance
 
-        # Typographic runs, longest first: an arrow is not an en dash plus a
-        # stray angle bracket, and `---` is not `--` plus `-`.
-        rule %r/<-->|<--(?!-)|(?<!-)-->|<=>|==>|<==/, Operator
-        rule %r/(?<!-)---(?!-)|(?<!-)--(?!-)/, Punctuation
+        # Consume the whole run before classifying it. Rouge's lookbehind
+        # cannot see characters already consumed by a preceding rule.
+        rule %r/[<>=!-]{2,}/ do |m|
+          run = m[0]
+          if %w[--> <-- <--> ---> <--- <---> ==> <== <==> ===> <=== <===> != <= >=].include?(run)
+            token Operator
+          elsif %w[-- ---].include?(run)
+            token Punctuation
+          elsif run == '->='
+            token plain_token, '-'
+            token Operator, '>='
+          elsif run.match?(/\A-+(?:!=|<=|>=)\z/)
+            token plain_token, run[0...-2]
+            token Operator, run[-2..]
+          elsif run.match?(/\A(?:!=|<=|>=)-+\z/)
+            token Operator, run[0, 2]
+            token plain_token, run[2..]
+          else
+            token plain_token
+          end
+        end
         rule %r/\.\.\./, Punctuation
       end
 
@@ -926,7 +944,7 @@ module Rouge
       BARE.each do |char, (name, _, _, _)|
         state name do
           rule(%r/#{Regexp.escape(char)}(?![\p{L}\p{N}])/) { close_bare(/\s/) }
-          rule(/$/) { pop! }
+          rule(/$/) { close_line_bare }
           rule(/#{Regexp.escape(char)}/) { token plain_token }
           mixin :inlinecontent
           rule(PLAIN) { token plain_token }
@@ -943,7 +961,7 @@ module Rouge
       }.each do |name, (closer, refused_before, closer_in_line)|
         state name do
           rule(/#{closer}/) { close_bare(refused_before) }
-          rule(/$/) { pop! }
+          rule(/$/) { close_line_bare }
           rule %r/(%%)((?:(?!#{closer_in_line})[^\n])*)/ do
             groups Comment::Preproc, Comment
           end
@@ -1011,7 +1029,7 @@ module Rouge
         BODY_ENDS.each do |scope, ends|
           state :"#{body}_#{scope}" do
             rule %r/\]/, Punctuation, :pop!
-            rule(%r/(?=#{ends.source}|\n?\z)/) { pop! }
+            rule(%r/(?=#{ends.source}|\n?\z)/) { close_line_bodies }
             mixin :inlinecontent
             rule PLAIN_NO_BRACKET, tok
             rule %r/[^\]\n]/, tok
@@ -1029,6 +1047,23 @@ module Rouge
       end
 
       private
+
+      # A line end closes consecutive bare spans without passing the zero-width
+      # transition cap. A bracket body may continue on the next line.
+      def close_line_bare
+        count = stack.reverse.take_while { |state| LINE_BARE_STATES.include?(state.name.to_sym) }.length
+        pop!(count)
+      end
+
+      # A body boundary closes all nested inline states at once. A depth-cap
+      # input can interleave bodies and bare spans beyond Rouge's step limit.
+      def close_line_bodies
+        count = stack.reverse.take_while do |state|
+          LINE_BARE_STATES.include?(state.name.to_sym) ||
+            state.name.to_s.start_with?('inlinefootnote_', 'rolebody_')
+        end.length
+        pop!(count)
+      end
 
       def retag_plus(tok, val, pos, markers, candidates)
         run = +''
