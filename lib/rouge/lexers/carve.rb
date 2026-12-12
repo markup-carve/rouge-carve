@@ -900,6 +900,12 @@ module Rouge
           elsif run == '->='
             token plain_token, '-'
             token Operator, '>='
+          elsif run.match?(/\A-+(?:!=|<=|>=)\z/)
+            token plain_token, run[0...-2]
+            token Operator, run[-2..]
+          elsif run.match?(/\A(?:!=|<=|>=)-+\z/)
+            token Operator, run[0, 2]
+            token plain_token, run[2..]
           else
             token plain_token
           end
