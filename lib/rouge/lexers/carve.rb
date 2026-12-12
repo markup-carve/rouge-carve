@@ -228,6 +228,7 @@ module Rouge
         '*' => [:strong, Generic::Strong, /[\w*]/, /[\s*]/],
         '/' => [:emph, Generic::Emph, /[\w\/]/, /[\s\/]/]
       }.freeze
+      LINE_BARE_STATES = (BARE.values.map(&:first) + %i[bolditalic italicbold]).freeze
 
       # Characters that can begin an inline construct. A run of anything else is
       # ordinary content and is emitted as ONE token - without this every
@@ -937,7 +938,7 @@ module Rouge
       BARE.each do |char, (name, _, _, _)|
         state name do
           rule(%r/#{Regexp.escape(char)}(?![\p{L}\p{N}])/) { close_bare(/\s/) }
-          rule(/$/) { pop! }
+          rule(/$/) { close_line_inline }
           rule(/#{Regexp.escape(char)}/) { token plain_token }
           mixin :inlinecontent
           rule(PLAIN) { token plain_token }
@@ -954,7 +955,7 @@ module Rouge
       }.each do |name, (closer, refused_before, closer_in_line)|
         state name do
           rule(/#{closer}/) { close_bare(refused_before) }
-          rule(/$/) { pop! }
+          rule(/$/) { close_line_inline }
           rule %r/(%%)((?:(?!#{closer_in_line})[^\n])*)/ do
             groups Comment::Preproc, Comment
           end
@@ -1022,7 +1023,7 @@ module Rouge
         BODY_ENDS.each do |scope, ends|
           state :"#{body}_#{scope}" do
             rule %r/\]/, Punctuation, :pop!
-            rule(%r/(?=#{ends.source}|\n?\z)/) { pop! }
+            rule(%r/(?=#{ends.source}|\n?\z)/) { close_line_inline }
             mixin :inlinecontent
             rule PLAIN_NO_BRACKET, tok
             rule %r/[^\]\n]/, tok
@@ -1040,6 +1041,16 @@ module Rouge
       end
 
       private
+
+      # A line end closes every nested inline body in one transition. Rouge's
+      # zero-width transition cap is lower than the spec's nesting depth cap.
+      def close_line_inline
+        count = stack.reverse.take_while do |state|
+          LINE_BARE_STATES.include?(state.name.to_sym) ||
+            state.name.to_s.start_with?('inlinefootnote_', 'rolebody_')
+        end.length
+        pop!(count)
+      end
 
       def retag_plus(tok, val, pos, markers, candidates)
         run = +''
