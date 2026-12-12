@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-12
+
+### Fixes
+
+- Highlight all twelve exact Carve 0.2.1 arrows and standalone comparison signs without coloring prefixes of longer runs.
+
 ### Fixes
 
 - The lexer no longer claims `*.carve` files; `.crv` is the only Carve file extension.

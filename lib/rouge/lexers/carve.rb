@@ -888,9 +888,10 @@ module Rouge
         rule %r/(?<![\w\/])@(?=[\w.-]*?[A-Za-z])[\w][\w.-]*/, Name::Variable::Magic
         rule %r/(?<![\w&])\#(?=[\w-]*?[A-Za-z])[\w][\w-]*/, Name::Variable::Instance
 
-        # Typographic runs, longest first: an arrow is not an en dash plus a
-        # stray angle bracket, and `---` is not `--` plus `-`.
-        rule %r/<-->|<--(?!-)|(?<!-)-->|<=>|==>|<==/, Operator
+        # Full arrow and comparison runs take precedence over dashes. Neighbor
+        # guards keep a prefix of a longer or compound run as text.
+        rule %r/(?<![-<>=!])(?:<--->|<-->|<---|<--|--->|-->|<===>|<==>|<===|<==|===>|==>)(?![-<>=!])/, Operator
+        rule %r/(?<![<>=!])(?:!=|<=|>=)(?![<>=!])/, Operator
         rule %r/(?<!-)---(?!-)|(?<!-)--(?!-)/, Punctuation
         rule %r/\.\.\./, Punctuation
       end
