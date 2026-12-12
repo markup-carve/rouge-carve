@@ -888,11 +888,21 @@ module Rouge
         rule %r/(?<![\w\/])@(?=[\w.-]*?[A-Za-z])[\w][\w.-]*/, Name::Variable::Magic
         rule %r/(?<![\w&])\#(?=[\w-]*?[A-Za-z])[\w][\w-]*/, Name::Variable::Instance
 
-        # Full arrow and comparison runs take precedence over dashes. Neighbor
-        # guards keep a prefix of a longer or compound run as text.
-        rule %r/(?<![-<>=!])(?:<--->|<-->|<---|<--|--->|-->|<===>|<==>|<===|<==|===>|==>)(?![-<>=!])/, Operator
-        rule %r/(?<![<>=!])(?:!=|<=|>=)(?![<>=!])/, Operator
-        rule %r/(?<!-)---(?!-)|(?<!-)--(?!-)/, Punctuation
+        # Consume the whole run before classifying it. Rouge's lookbehind
+        # cannot see characters already consumed by a preceding rule.
+        rule %r/[<>=!-]{2,}/ do |m|
+          run = m[0]
+          if %w[--> <-- <--> ---> <--- <---> ==> <== <==> ===> <=== <===> != <= >=].include?(run)
+            token Operator
+          elsif %w[-- ---].include?(run)
+            token Punctuation
+          elsif run == '->='
+            token plain_token, '-'
+            token Operator, '>='
+          else
+            token plain_token
+          end
+        end
         rule %r/\.\.\./, Punctuation
       end
 
