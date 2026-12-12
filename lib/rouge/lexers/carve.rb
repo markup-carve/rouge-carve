@@ -938,7 +938,7 @@ module Rouge
       BARE.each do |char, (name, _, _, _)|
         state name do
           rule(%r/#{Regexp.escape(char)}(?![\p{L}\p{N}])/) { close_bare(/\s/) }
-          rule(/$/) { close_line_inline }
+          rule(/$/) { close_line_bare }
           rule(/#{Regexp.escape(char)}/) { token plain_token }
           mixin :inlinecontent
           rule(PLAIN) { token plain_token }
@@ -955,7 +955,7 @@ module Rouge
       }.each do |name, (closer, refused_before, closer_in_line)|
         state name do
           rule(/#{closer}/) { close_bare(refused_before) }
-          rule(/$/) { close_line_inline }
+          rule(/$/) { close_line_bare }
           rule %r/(%%)((?:(?!#{closer_in_line})[^\n])*)/ do
             groups Comment::Preproc, Comment
           end
@@ -1023,7 +1023,7 @@ module Rouge
         BODY_ENDS.each do |scope, ends|
           state :"#{body}_#{scope}" do
             rule %r/\]/, Punctuation, :pop!
-            rule(%r/(?=#{ends.source}|\n?\z)/) { close_line_inline }
+            rule(%r/(?=#{ends.source}|\n?\z)/) { close_line_bodies }
             mixin :inlinecontent
             rule PLAIN_NO_BRACKET, tok
             rule %r/[^\]\n]/, tok
@@ -1042,9 +1042,16 @@ module Rouge
 
       private
 
-      # A line end closes every nested inline body in one transition. Rouge's
-      # zero-width transition cap is lower than the spec's nesting depth cap.
-      def close_line_inline
+      # A line end closes consecutive bare spans without passing the zero-width
+      # transition cap. A bracket body may continue on the next line.
+      def close_line_bare
+        count = stack.reverse.take_while { |state| LINE_BARE_STATES.include?(state.name.to_sym) }.length
+        pop!(count)
+      end
+
+      # A body boundary closes all nested inline states at once. A depth-cap
+      # input can interleave bodies and bare spans beyond Rouge's step limit.
+      def close_line_bodies
         count = stack.reverse.take_while do |state|
           LINE_BARE_STATES.include?(state.name.to_sym) ||
             state.name.to_s.start_with?('inlinefootnote_', 'rolebody_')
