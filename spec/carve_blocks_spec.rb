@@ -87,7 +87,8 @@ RSpec.describe Rouge::Lexers::Carve do
 
   it 'keeps a fence open over the pieces of a document' do
     [["```\n", "# In\n```\n\n# Out\n"], ["> ```", "\n> # In\n> ```\n\n# Out\n"], ["- ```\n  a\n", "  # In\n# Out\n"],
-     ["```\nabc", "```\n# In\n```\n\n# Out\n"], ["> ```\n> a", "b\n> # In\n> ```\n# Out\n"]].each do |first, second|
+     ["```\nabc", "```\n# In\n```\n\n# Out\n"], ["> ```\n> a", "b\n> # In\n> ```\n# Out\n"],
+     ["%%%\nx\n  ", "%%%\n# Out\n"]].each do |first, second|
       lexer = described_class.new
       tokens = lexer.lex(first).to_a + lexer.continue_lex(second).to_a
       expect(tokens.map(&:last).join).to eq first + second
@@ -106,6 +107,8 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(headings("# H\n    - more\n").join).to eq 'H    - more'
     expect(headings("- # H\n    -\n").join).to eq 'H    -'
     lexer = described_class.new
+    tokens = lexer.lex('- # H').to_a + lexer.continue_lex("    - more\n").to_a
+    expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last)).to eq ['H', '    - more']
     tokens = lexer.lex("- # H\n").to_a + lexer.continue_lex("\t- child\n").to_a
     expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last)).to eq ['H']
     expect(headings("\t# H\n\t more\n").join).to eq "H\t more"

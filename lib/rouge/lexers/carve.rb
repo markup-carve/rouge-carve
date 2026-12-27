@@ -86,7 +86,7 @@ module Rouge
       # State read from one document, which a new one must neither see nor retain.
       start do
         @bytes_source = @bytes = @separator_source = @separator_below = nil
-        @content = @row_end = @open_text = @open_fence = nil
+        @content = @row_end = @open_text = @open_fence = @unfinished = nil
         @containers = []
         @marked_line = nil
         @term_stream = @def_stream = nil
@@ -577,7 +577,8 @@ module Rouge
           name = @open_text
           @open_text = nil
           text = "\n" + @current_stream.string
-          lex_text(name) unless text.match?(/\A#{text_end(name)}/) || (label_end(name) && text.match?(/\A#{label_end(name)}/))
+          ended = text.match?(/\A#{text_end(name)}/) || (label_end(name) && text.match?(/\A#{label_end(name)}/))
+          lex_text(name) if @within_line || !ended
         end
       end
 
@@ -832,6 +833,9 @@ module Rouge
       # pieces, so text or a fence that ran up to the end of the last one may go on here.
       def stream_tokens(str)
         @row_end = @quote_line_start = @marked_line = nil
+        # Whether the last piece ended behind content of an unfinished line.
+        @within_line = @unfinished
+        @unfinished = str.match?(/[^ \t>\r\n][^\n]*\z/)
         push :continued if (@open_text || @open_fence) && state?(:block)
         return super unless str.include?("\r\n")
 
@@ -1377,7 +1381,7 @@ module Rouge
 
       # Read a fence from its first line end, or from the start of the next piece
       # of a document, up to what +ends+ it.
-      def read_fence(ends:, prefix:, tokens:, block:, open: false, within_line: false)
+      def read_fence(ends:, prefix:, tokens:, block:, open: false)
         @open_fence = { ends: ends, prefix: prefix, tokens: tokens, block: block, open: open }
         unless open
           unless (line_end = @current_stream.scan(/\n/))
@@ -1388,9 +1392,7 @@ module Rouge
           token tokens.first, line_end
           @open_fence[:open] = true
         end
-        # The last piece may have ended within a line.
-        block.call(@current_stream.scan(/[^\n]*\n?/)) if within_line
-        @open_fence[:within_line] = @current_stream.string[-1] != "\n"
+        block.call(@current_stream.scan(/[^\n]*\n?/)) if open && @within_line
         return if @current_stream.eos?
 
         length = @current_stream.exist?(ends)
