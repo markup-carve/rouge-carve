@@ -102,6 +102,8 @@ RSpec.describe Rouge::Lexers::Carve do
       expect(lex(source).last).to eq(['Text', ' y) z']), source
     end
     expect(scoped("See [a\nb][press :kbd[X]]", 'Name.Function')).to eq %w[kbd X]
+    expect(scoped("See [a{>> ]\nb<<}][press :kbd[X]]", 'Name.Function')).to eq %w[kbd X]
+    expect(scoped(':kbd[See [{>>](url)] {>> note <<}', 'Name.Function')).to eq ['kbd', 'See ']
     expect(scoped('{>> [ <<}][^[note]]', 'Generic.Emph')).to eq ['note']
     expect(lex("^[x {=y] z\nmore =} after").last).to eq ['Text', " z\nmore =} after"]
   end
