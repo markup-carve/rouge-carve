@@ -621,7 +621,7 @@ module Rouge
           @open_text = nil
           text = "\n" + @current_stream.string
           ended = text.match?(/\A#{text_end(name)}/) || (label_end(name) && text.match?(/\A#{label_end(name)}/))
-          lex_text(name) if @within_line || !ended
+          lex_text(name) if @line_so_far == :content || @line_so_far.match?(/[^ \t]/) || !ended
         end
       end
 
@@ -877,10 +877,13 @@ module Rouge
       def stream_tokens(str)
         @row_end = @quote_line_start = @marked_line = nil
         @attached = @captionable = @quote_end = @lazy = nil
-        # Whether the last piece ended within a line, behind more than its margin.
-        @within_line = @unfinished
+        # The line that the last pieces left unfinished, or :content once it can
+        # no longer end a fence.
+        @line_so_far = @unfinished || ''
         cut = str.rindex("\n")
-        @unfinished = (cut.nil? && @within_line) || str[((cut || -1) + 1)..-1].match?(/[^ \t>]/)
+        @unfinished = cut ? '' : @line_so_far
+        @unfinished += str[((cut || -1) + 1)..-1] unless @unfinished == :content
+        @unfinished = :content unless @unfinished == :content || @unfinished.match?(/\A(?=.{0,999}\z)[ \t>]*[`%:]*[ \t]*\z/)
         push :continued if (@open_text || @open_fence) && state?(:block)
         return super unless str.include?("\r\n")
 
@@ -1532,8 +1535,12 @@ module Rouge
           token tokens.first, line_end
           @open_fence[:open] = true
         end
-        # The rest of a line that began in the last piece is not judged again.
-        rest = open && @within_line ? @current_stream.scan(/[^\n]*\n?/) : ''
+        rest = ''
+        unless !open || @line_so_far.empty?
+          return if @line_so_far != :content && end_unfinished_line(ends, tokens)
+
+          rest = @current_stream.scan(/[^\n]*\n?/)
+        end
         return if @current_stream.eos? && rest.empty?
 
         length = @current_stream.exist?(ends) unless @current_stream.eos?
@@ -1541,15 +1548,33 @@ module Rouge
         closing = length && @current_stream[3] ? (1..4).map { |index| @current_stream[index] } : []
         @open_fence = nil if length
         @current_stream.pos += body.bytesize + closing.sum(&:bytesize)
-        body = rest + body
         if prefix.empty?
-          block.call(body)
+          block.call(rest + body)
         else
-          weave(body.scan(/^#{prefix}/), rest.empty?) { block.call(body.gsub(/^#{prefix}/, '')) }
+          weave(body.scan(/^#{prefix}/), rest.empty?) { block.call(rest + body.gsub(/^#{prefix}/, '')) }
         end
         closing.zip([Punctuation, *tokens.drop(1)]) { |text, tok| token tok, text }
         @quote_end = [@current_stream.pos, depth, @quote_end&.last] if depth.positive? && closing.any?
         closing.any?
+      end
+
+      # Tell whether an open fence ends with the line that the last pieces began,
+      # and read the rest of its closer.
+      def end_unfinished_line(ends, tokens)
+        return unless (ending = (@line_so_far + @current_stream.check(/[^\n]*/)).match(ends))
+
+        @open_fence = nil
+        return true unless ending[3]
+
+        from = @line_so_far.length
+        [Punctuation, *tokens.drop(1)].each_with_index do |tok, index|
+          part = ending[index + 1]
+          read = part[from..-1] || ''
+          @current_stream.pos += read.bytesize
+          token tok, read unless read.empty?
+          from = [from - part.length, 0].max
+        end
+        true
       end
 
       # A pattern for an indentation of at most +width+ columns.
