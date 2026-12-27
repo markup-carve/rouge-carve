@@ -84,4 +84,69 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(headings("# H\n  ```\n  x\n  ```\n")).to eq ['H']
     expect(headings("# H\n  more\n").join).to eq 'H  more'
   end
+  it 'reads a lone include directive as a block of its own (C2-N-001)' do
+    ["{{ a.crv }}\n# Next\n", "{{ a.crv #s @shift:1 }}  \n# Next\n", "- {{ \"a b.crv\" }}\n  # Next\n"].each do |source|
+      expect(headings(source)).to eq(['Next']), source
+    end
+    ["{{ a.crv }} x\n# Next\n", "{{ a.crv foo }}\n# Next\n", "x\n{{ a.crv }}\n# Next\n"].each do |source|
+      expect(headings(source)).to be_empty, source
+    end
+  end
+
+  it 'attaches a line of valid attribute blocks only' do
+    ["{.a}{.b}\n# H\n", "{ .lead }\n# H\n", "- {.a}\n  # H\n"].each do |source|
+      expect(headings(source)).to eq(['H']), source
+    end
+    ["{.a bad?}\n# H\n", "{.a}{bad?}\n# H\n", "{.a} {.b}\n# H\n"].each do |source|
+      expect(headings(source)).to be_empty, source
+    end
+    expect(scoped("{.a}{.b}\n\n# H\n", 'Name.Attribute')).to be_empty
+  end
+
+  it 'continues an item or a blockquote with a plus line (C2-B-240 to C2-B-253)' do
+    [
+      "- a\n+\n# H\n", "1. a\n+\n%% c\n# H\n", "> a\n+\n# H\n", "> a\nb\n+\n# H\n", "- +\n# H\n", "- [x] +\n# H\n",
+      "- a\n\n  b\n+\n# H\n", "- a\n  - b\n+\n{.x}\n# H\n", "::: note\n- a\n+\n# H\n:::\n"
+    ].each do |source|
+      expect(lex(source)).to include(%w[Operator +], ['Generic.Heading', 'H']), source
+    end
+    ["- a\n+\n:::\nx\n:::\n+\n# H\n", "- a\n+\n| b |\n| c |\n^ d\n+\n# H\n", "- a\n+\n```\nb\n\nc\n```\n+\n# H\n"].each do |source|
+      expect(scoped(source, 'Operator')).to eq(%w[+ +]), source
+    end
+  end
+
+  it 'reads any other plus line as text' do
+    [
+      "a\n+\n# H\n", "- a\n\n+\n# H\n", "- a\n+\n\n# H\n", "- a\n +\n# H\n", "- a\n+\n  # H\n", "- a\n+\nb\n+\n# H\n",
+      "> a\n>\n+\n# H\n", "> - a\n> +\n> # H\n", ":: t\n: d\n+\n# H\n", "- +\n- a\n", "1. +\n2. a\n", "- +\n{.x}\n# H\n"
+    ].each do |source|
+      expect(scoped(source, 'Operator').length).to eq(source.include?("b\n+") ? 1 : 0), source
+    end
+  end
+
+  it 'reads an uppercase dotted marker and a task box by the list rules' do
+    expect(scoped("A. Smith\n", 'Literal.Number.Integer')).to be_empty
+    expect(scoped("IV. Smith\n", 'Literal.Number.Integer')).to be_empty
+    expect(scoped("A.  Smith\n\nb. x\n\nC) x\n", 'Literal.Number.Integer')).to eq %w[A. b. C)]
+    expect(scoped("- [a] Apple\n- [<] b\n", 'Name.Constant')).to be_empty
+    boxes = " !-/>?Xx_".chars.map { |state| "[#{state}]" }
+    expect(scoped(boxes.map { |box| "- #{box} a\n" }.join, 'Name.Constant')).to eq boxes
+  end
+
+  it 'attaches a caption to the block directly above it (C2-B-147)' do
+    [
+      "| a |\n", "```\nx\n```\n", "![a](b)\n", "$$`x`\n", "> q\n", "> q\nlazy\n", "> ```\n> x\n> ```\n", "::: figure\na\n:::\n",
+      "{{ a.rb @code }}\n", "| a |\n%% c\n"
+    ].each do |host|
+      expect(scoped("#{host}^ cap\n", 'Generic.Subheading')).to eq(['cap']), host
+      expect(scoped("#{host}\n^ cap\n", 'Generic.Subheading')).to be_empty, host
+    end
+    ["", "a\n", "# a\n", "- a\n", "***\n", "::: note\na\n:::\n", "```=html\nx\n```\n", "a ![a](b)\n"].each do |host|
+      expect(scoped("#{host}^ cap\n", 'Generic.Subheading')).to be_empty, host
+    end
+    expect(scoped("> | a |\n> ^ cap\n", 'Generic.Subheading')).to eq ['cap']
+    expect(scoped("> ![a](b)\n> ^ cap\n", 'Generic.Subheading')).to eq ['cap']
+    expect(scoped("- | a |\n  ^ cap\n", 'Generic.Subheading')).to eq ['cap']
+    expect(scoped("| a |\n^ first\n  ^ second\n", 'Generic.Subheading')).to eq ['first', '  ^ second']
+  end
 end

@@ -87,8 +87,9 @@ module Rouge
       start do
         @bytes_source = @bytes = @separator_source = @separator_below = nil
         @content = @row_end = nil
-        @containers = []
-        @marked_line = nil
+        @items = []
+        @divs = []
+        @marked_line = @attached = @captionable = @quote_end = @lazy = nil
         @term_stream = @def_stream = nil
         @term_pos = @def_pos = @quote_line_start = nil
       end
@@ -170,9 +171,11 @@ module Rouge
       end
 
       # An ordered marker: a number, one letter, or a roman numeral. `Body.`
-      # is a word, not a marker, and a letter with `.` needs two spaces, so
-      # `J. R. R. Tolkien` is prose (carve#4811).
-      ORDERED = "(?:\\d{1,9}[.)]|(?:[A-Za-z]|[ivxlcdm]+|[IVXLCDM]+)(?:\\)|\\.(?=(?:#{ATTRS})? )))"
+      # is a word, not a marker, and an uppercase one with `.` needs two spaces,
+      # so `J. R. R. Tolkien` is prose (carve#4811).
+      ORDERED = "(?:\\d{1,9}[.)]|(?:[a-z]|[ivxlcdm]+)(?:\\)|\\.(?=(?:#{ATTRS})? ))|(?:[A-Z]|[IVXLCDM]+)(?:\\)|\\.(?=(?:#{ATTRS})?  )))"
+      # The nine states of a task item; any other box is the item's text.
+      TASK_BOX = '\\[[ !\\-/>?Xx_]\\]'
 
       # A list marker at the start of a line, as the list rules below read it.
       LIST_MARKER = "(?:[-*]|#{ORDERED}|\\.)(?:#{ATTRS})?(?:[ \\t]|$)"
@@ -195,6 +198,8 @@ module Rouge
       HEADER_CELL = /\A\|=(?=[<>?~{ \t]|\z)/.freeze
       BRACED_CELL = /\A(\|=?)#{CELL_BRACE}/.freeze
 
+      REGION = '%%[ \t]*\#(?:region[ \t]+[A-Za-z_][\w-]*|endregion(?:[ \t]+[A-Za-z_][\w-]*)?)[ \t]*$'
+
       # The block openers that interrupt a paragraph. A list marker and a
       # caption do not. A fence opener does without looking for its closer
       # (carve#4018); a backtick in a backtick info string makes it a code span.
@@ -202,8 +207,15 @@ module Rouge
         `{3,}[^`\n]*$ | :{3,} | %{3,}
         | \*{3,}[ \t]*$
         | \|#{ROW_END}
-        | %%[ \t]*\#(?:region[ \t]+[A-Za-z_][\w-]*|endregion(?:[ \t]+[A-Za-z_][\w-]*)?)[ \t]*$
+        | #{REGION}
       /x.freeze
+
+      # What follows a `+` that continues the container above it (C2-B-240 to
+      # C2-B-253): comment lines, which are skipped, then an unindented block.
+      ATTACHES = /[ \t]*\n(?:(?!#{REGION})[ \t]*%%(?!%)[^\n]*\n)*(?=[^ \t\n])(?!%%(?!%))/.freeze
+      # The same behind a list marker, where a comment or an attribute line is
+      # no such block.
+      ATTACHES_FIRST = /( +)(\+)([ \t]*\n)(?=[^ \t\n])(?!%%(?!%)|(?:#{ATTRS})+[ \t]*$)/.freeze
 
       # A heading may run on over indented lines, up to such a block.
       LABEL_END = /\n(?=#{MARGIN}(?:#{INTERRUPT}))/.freeze
@@ -212,11 +224,15 @@ module Rouge
       # the line end, and the token of its plain characters. A paragraph ends at a
       # blank line or an interrupting block. An indented one sits in a container,
       # so a list marker below it opens a sublist or the next item. The text of an
-      # item or a description also ends at the next description.
+      # item or a description also ends at the next description, and in an item or
+      # below a blockquote, whose paragraph it continues, at a `+` line.
       TEXTS = {
         paragraph: [/\n(?=[ \t]*(?:\n|\z)|#{MARGIN}(?:#{INTERRUPT}))/, Text],
         indented: [/\n(?=[ \t]*(?:\n|\z)|#{MARGIN}(?:#{INTERRUPT}|#{LIST_MARKER}))/, Text],
-        listitem: [/\n(?=[ \t]*(?:\n|\z)|#{MARGIN}(?:#{INTERRUPT}|#{LIST_MARKER}|:[ \t]))/, Text],
+        itemtext: [/\n(?=[ \t]*(?:\n|\z)|#{MARGIN}(?:#{INTERRUPT}|#{LIST_MARKER})|\+#{ATTACHES})/, Text],
+        lazy: [/\n(?=[ \t]*(?:\n|\z)|#{MARGIN}(?:#{INTERRUPT}|\^ +[^ \t\n])|\+#{ATTACHES})/, Text],
+        listitem: [/\n(?=[ \t]*(?:\n|\z)|#{MARGIN}(?:#{INTERRUPT}|#{LIST_MARKER}|:[ \t])|\+#{ATTACHES})/, Text],
+        description: [/\n(?=[ \t]*(?:\n|\z)|#{MARGIN}(?:#{INTERRUPT}|#{LIST_MARKER}|:[ \t]))/, Text],
         dlterm: [/\n(?=[ \t]*(?:\n|\z)|#{MARGIN}(?:::? [^\n]|#{INTERRUPT}))/, Generic::Heading],
         heading: [:label, Generic::Heading], caption: [:label, Generic::Subheading],
         quoteline: [/\n/, Generic::Emph], defline: [/\n/, Text]
@@ -237,8 +253,10 @@ module Rouge
       SNIPPET_USE = /(\{\{)( +)(\$#{SNIPPET_NAME})( +)(\}\})/.freeze
       SNIPPET_GLUED = /\{ *(?:#{ATTR_KEYS})(?: +(?:#{ATTR_KEYS}))* *\}/.freeze
       SNIPPET_DEF = %r/^(\{)(\$#{SNIPPET_NAME})((?: +(?:#{ATTR_KEYS}))* *)(\})((?:#{SNIPPET_GLUED})*)(:)( )(?=[ \t]*[^ \t\n])/.freeze
-      # A use alone on its line, which is a block of its own.
-      SNIPPET_BLOCK = /#{SNIPPET_USE}(?=[ \t]*$)/.freeze
+      # An include directive: a path, then a section and options (C2-N-001).
+      INCLUDE = /\{\{ +(?:"(?:\\.|[^"\\\n])*"|[^\s\#@}"“]+)(?: *(?:\#[^\s\#@}]+|@[A-Za-z_][\w-]*(?::[^\s}]+)?))* +\}\}/.freeze
+      # Either one alone on its line, which is a block of its own.
+      DIRECTIVE_LINE = /(?:#{SNIPPET_USE}|#{INCLUDE})[ \t]*$/.freeze
 
       # The braced inline families: delimiter and content token.
       BRACED = {
@@ -294,7 +312,33 @@ module Rouge
           end
           rule %r/#{bol}(#{MARGIN})(%%)([^\n]*)$/ do
             groups Text, Comment::Preproc, Comment
+            # A caption may stand below comment lines under its block.
+            @captionable = @current_stream.pos if @captionable == line_start_byte - 1
+            leave_marker
+          end
+
+          # A lone snippet use takes no attribute line, so the line above it is a
+          # paragraph of its own (carve#6896).
+          rule %r/#{bol}#{MARGIN}(?:#{ATTRS})+[ \t]*(?=\n#{MARGIN}#{SNIPPET_USE}[ \t]*$)/ do
+            token Text
             open_block
+          end
+
+          # An include directive or a snippet use alone on its line is a block of
+          # one line. An include of code takes a caption.
+          rule %r/#{bol}(#{MARGIN})(?=#{DIRECTIVE_LINE})/ do
+            token Text
+            line = @current_stream.scan(/[^\n]+/)
+            lex_inline(line, Text)
+            open_block
+            @captionable = @current_stream.pos if line.match?(/ @code[ :]/)
+          end
+
+          # A standalone attribute line attaches to the block below it.
+          rule %r/#{bol}(#{MARGIN})((?:#{ATTRS})+)(?=[ \t]*\n(?![ \t]*\n)[ \t]*\S)/ do
+            groups Text, Name::Attribute
+            open_block
+            @attached = line_end_byte + 1 if @attached == line_start_byte
           end
 
           # A raw block: the `=FORMAT` info string routes the payload to that
@@ -315,7 +359,7 @@ module Rouge
           rule %r/#{bol}(#{MARGIN})(`{3,})([ \t]*)([a-zA-Z][\w+#.-]*)?([^`\n]*)$/ do |m|
             groups Text, Punctuation, Text, Name::Builtin
             lex_info_string(m[5])
-            lex_code(m[2], m[4])
+            @captionable = @current_stream.pos if lex_code(m[2], m[4])
           end
 
           # The leaf extension line `::name[label]{attrs}`, a block of one
@@ -334,11 +378,15 @@ module Rouge
             groups Text, Punctuation, Text, Operator
             lex_info_string(m[5])
             open_block
+            open_div
           end
           rule %r/#{bol}(#{MARGIN})(:{3,})([ \t]*)([a-zA-Z][\w-]*)?([^\n]*)/ do |m|
             groups Text, Punctuation, Text, Keyword::Namespace
+            bare = m[4].nil? && m[5].strip.empty?
+            kind = m[4]
             lex_info_string(m[5])
             open_block
+            bare && @divs.any? ? close_div : open_div(kind)
           end
 
           # Headings. Carve has no setext form, so a `#` run is the only
@@ -367,8 +415,9 @@ module Rouge
           # a marker may open a block of its own, so the openers are tried
           # again there.
           rule %r/#{bol}(#{MARGIN})(>)(?= |$)/ do |m|
+            at = opener_column(m[1]) if state?(:block)
             groups Text, Punctuation
-            record_quote_depth(quote_depth_on_line + 1)
+            record_quote_depth(quote_depth_on_line + 1, at)
             remember_host(:quote)
             if m[1] != (state?(:quotestart) ? ' ' : '')
               open_block :quoteline
@@ -380,10 +429,9 @@ module Rouge
           end
 
           # Task items before plain bullets, so the state marker is its own
-          # token. The state is any single character, not only a space or an
-          # x: `[>]` is deferred and `[-]` is dropped. A `+` is not a bullet in
-          # Carve; it continues a container.
-          rule %r/#{bol}(#{MARGIN})((?:[-*]|#{ORDERED})(?:#{ATTRS})?)( +)(\[[^\]\n]\])(?= +[ \t]*[^ \t\n])/ do |m|
+          # token: `[>]` is deferred and `[-]` is dropped. A `+` is not a bullet
+          # in Carve; it continues a container.
+          rule %r/#{bol}(#{MARGIN})((?:[-*]|#{ORDERED})(?:#{ATTRS})?)( +)(#{TASK_BOX})(?= +[ \t]*[^ \t\n])/ do |m|
             groups Text, Punctuation, Text, Name::Constant
             open_item(m[1])
           end
@@ -410,6 +458,7 @@ module Rouge
           # directly above it (C2-B-175).
           rule %r/#{bol}(#{MARGIN})(?=\|#{ROW_END})/ do
             groups Text
+            @attached = line_start_byte if @row_end == line_start_byte - 1
             lex_row
             open_block
           end
@@ -419,8 +468,6 @@ module Rouge
               token Text, m[1]
               lex_row
               open_block
-            elsif state?(:quotestart)
-              open_block :quoteline
             else
               start_paragraph
             end
@@ -432,10 +479,15 @@ module Rouge
       # and the description of a term.
       def self.unmarked_openers(bol)
         proc do
-          # A caption line attaches to the block above or below it.
-          rule %r/(?<!\n\n)#{bol}(#{MARGIN})(\^)( +)(?=[ \t]*[^ \t\n])/ do |m|
+          # A caption line attaches to the block directly above it (C2-B-147).
+          # Anywhere else it is text.
+          rule %r/#{bol}(?=(#{MARGIN})(\^)( +)[ \t]*[^ \t\n])/ do |m|
+            next start_paragraph unless captionable?
+
             @label_indent = opener_column(m[1])
-            groups Text, Punctuation, Text
+            @attached = line_start_byte
+            @current_stream.pos += m.captures.sum(&:bytesize)
+            [Text, Punctuation, Text].zip(m.captures) { |tok, text| token tok, text }
             open_block :caption
           end
 
@@ -445,7 +497,7 @@ module Rouge
           # definition ends with its line.
           rule %r/#{bol}(#{MARGIN})(\[\^)(#{LABEL_TEXT})(\]:)( )/ do |m|
             groups Text, Punctuation, Name::Label, Punctuation, Text
-            open_item(m[1], :defline, :defline)
+            open_item(m[1], :defline, :defline, kind: :footnote)
           end
           rule %r/#{bol}(#{MARGIN})(\*\[)([^\]\n]+)(\]:)( )/ do
             groups Text, Punctuation, Name::Entity, Punctuation, Text
@@ -462,7 +514,7 @@ module Rouge
             if (definition_before? || definition_term_before?) && !separator_below_term?
               groups Text, Punctuation
               term = [@term_stream, @term_pos, @term_quote_depth]
-              open_item(m[1])
+              open_item(m[1], :description, kind: :description)
               # the next `: d` may still belong to the same term
               @term_stream, @term_pos, @term_quote_depth = term
               @def_stream = @current_stream
@@ -485,6 +537,15 @@ module Rouge
         rule %r/^(#{MARGIN})(%%[ \t]*\#(?:region[ \t]+[A-Za-z_][\w-]*|endregion(?:[ \t]+[A-Za-z_][\w-]*)?))([ \t]*)$/ do
           groups Text, Comment::Special, Text
         end
+        # A `+` that continues the item or blockquote above it, as an operator.
+        rule %r/^(?=\+#{ATTACHES})/ do
+          next start_paragraph unless attaches?
+
+          length = @current_stream.match?(/\+#{ATTACHES}/)
+          @attached = @current_stream.pos + length
+          token Operator, @current_stream.scan(/\+/)
+        end
+
         mixin :blockopeners
         mixin :definitions
 
@@ -505,25 +566,11 @@ module Rouge
           token Name::Attribute, m[5] unless m[5].empty?
           token Punctuation, m[6]
           token Text, m[7]
-          lex_text :defline
+          open_block :defline
         end
 
-        # A use alone on its line is a block of one line, so the line below
-        # starts a new block.
-        rule %r/^(#{MARGIN})#{SNIPPET_BLOCK}/ do
-          groups Text, Punctuation, Text, Name::Variable, Text, Punctuation
-        end
-
-        # A lone snippet use takes no attribute line, so the line above it is
-        # a paragraph of its own (carve#6896).
-        rule %r/^#{MARGIN}(?:#{ATTRS})+[ \t]*(?=\n#{MARGIN}#{SNIPPET_BLOCK})/, Text
-
-        # A standalone attribute block, which may span lines indented past its
-        # `{` (carve#5080). One that does not is a paragraph.
-        rule %r/^(#{MARGIN})(#{ATTRS})(?=[ \t]*\n(?![ \t]*\n)[ \t]*\S)/ do
-          groups Text, Name::Attribute
-        end
-        rule %r/^#{MARGIN}#{ATTRS}(?=[ \t]*(?:\n[ \t]*\n|\z))/ do |m|
+        # An attribute block with no block below it is text.
+        rule %r/^#{MARGIN}(?:#{ATTRS})+(?=[ \t]*(?:\n[ \t]*\n|\z))/ do |m|
           token Text, m[0]
         end
 
@@ -818,12 +865,22 @@ module Rouge
       # Lex the text of the block +name+, from here to where that text ends.
       def lex_text(name)
         ends, base = TEXTS.fetch(name)
-        ends = /\n(?!#{'[ \t]*\^[ \t]|' if name == :caption}[ \t]{#{@label_indent.to_i + 1},}[^ \t\n])/ if ends == :label
+        if base == Text && (image = @current_stream.check(CAPTIONED_LINE))
+          @current_stream.pos += image.bytesize
+          @captionable = @current_stream.pos
+          return lex_inline(image, base)
+        end
+        ends = /\n(?![ \t]{#{@label_indent.to_i + 1},}[^ \t\n])/ if ends == :label
         length = @current_stream.exist?(ends)
         text = length ? @current_stream.peek(length - 1) : @current_stream.rest
         text = text[0...text.index(LABEL_END)] if %i[heading caption].include?(name) && text.match?(LABEL_END)
         @current_stream.pos += text.bytesize
         lex_inline(text, base, name == :quoteline ? :quotecontent : :content)
+        return unless name == :quoteline || name == :lazy
+
+        @lazy = @current_stream.pos if text.match?(/\S/)
+        @quote_end = [@current_stream.pos, 1, 0] if name == :lazy
+        @captionable = @current_stream.pos if text.match?(/\A#{IMAGE_LINE}/o)
       end
 
       def lex_inline(text, base, name = :content)
@@ -997,7 +1054,7 @@ module Rouge
       # reaches into the next one.
       def lex_row
         row = @current_stream.scan(/[^\n]*/)
-        @row_end = @current_stream.pos
+        @captionable = @row_end = @current_stream.pos
         continued = row.start_with?('+')
         pipes = continued ? [0] : []
         each_unhidden(row, PIPES) { |_, at| pipes << at }
@@ -1053,38 +1110,106 @@ module Rouge
         TEXTS.key?(name) ? lex_text(name) : push(name)
       end
 
-      # Leave the state after a marker, close the items that do not own the line,
+      # Close the items that do not own the line, leave the state after a marker,
       # and tell whether the block stands behind a blockquote marker.
       def enter_block(upto = @current_stream.pos)
         start = line_start_byte
-        if @containers.any? && @marked_line != start
+        if @items.any? && @marked_line != start
           line = @current_stream.string.byteslice(start...upto)
           close_items(column(line[/\A(?:#{QUOTE_PREFIX})?[ \t]*/]))
         end
+        leave_marker
+      end
+
+      def leave_marker
         quoted = state?(:quotestart)
         pop! if quoted || state?(:itemstart)
         quoted
       end
 
-      # An item owns the lines indented past its marker (C2-B-025).
+      # An open item, description or footnote, and an open div. A div holds the
+      # items above index +items+; none below +floor+ closes in it, since a div
+      # attached by a `+` is not indented.
+      Item = Struct.new(:indent, :kind)
+      Div = Struct.new(:kind, :items, :floor)
+
+      # An item owns the lines indented past its marker (C2-B-025) and the block
+      # attached to it.
       def close_items(indent)
-        @containers.pop while @containers.any? && @containers.last >= indent
+        return if @items.empty? || @attached == line_start_byte
+
+        floor = @divs.empty? ? 0 : @divs.last.floor
+        while @items.length > floor && @items.last.indent >= indent
+          @items.pop
+          while @divs.any? && @divs.last.items > @items.length
+            @divs.pop
+            floor = @divs.empty? ? 0 : @divs.last.floor
+          end
+        end
+      end
+
+      def open_div(kind = nil)
+        attached = @attached == line_start_byte
+        @divs << Div.new(kind, @items.length, attached ? @items.length : @divs.last&.floor || 0)
+      end
+
+      # A figure takes a caption, and what is attached to an item stays in it.
+      def close_div
+        div = @divs.pop
+        @items.pop(@items.length - div.items)
+        @captionable = @current_stream.pos if div.kind == 'figure'
+      end
+
+      # Whether a list item is the innermost open container.
+      def in_item?
+        @items.any? && @items.last.kind == :item && (@divs.empty? || @divs.last.items < @items.length)
+      end
+
+      # Whether an item or a blockquote owns the line above, which must hold
+      # more than quote marks.
+      def attaches?
+        above = line_start_byte - 1
+        return false if @attached == above + 1
+        return false unless in_item? || @quote_end&.first == above
+
+        document_bytes.byteslice(((document_bytes.rindex("\n", above - 1) || -1) + 1)...above).match?(/[^ \t>]/n)
+      end
+
+      def captionable?
+        above = line_start_byte - 1
+        depth = state?(:quotestart) ? quote_depth_on_line : 0
+        @captionable == above || (@quote_end&.first == above && @quote_end[1] > depth)
       end
 
       # Open the item, description or footnote whose marker just matched behind
       # +margin+, one item for each marker in +run+, and read its first block.
-      def open_item(margin, text = :listitem, quoted = :quoteline, run: '-')
+      def open_item(margin, text = :listitem, quoted = :quoteline, run: '-', kind: :item)
         start = line_start_byte
         at = opener_column(margin)
+        bullet = @current_stream[0].match?(/\A[ \t]*[-*]/)
         close_items(at) unless @marked_line == start
         @marked_line = start
-        run.each_char.with_index { |char, index| @containers << at + index unless char == ' ' }
+        run.each_char.with_index { |char, index| @items << Item.new(at + index, kind) unless char == ' ' }
+        return if kind == :item && !state?(:quotestart) && attach_first(bullet)
         return open_block(text, quoted) unless @current_stream.match?(/ *#{ITEM_BLOCK}/o)
 
         remember_host(:list)
         @item_text = text
         token Text, @current_stream.scan(/ +/) if @current_stream.check(/ /)
         push :itemstart unless state?(:quotestart) || state?(:itemstart)
+      end
+
+      # A `+` right behind a list marker, unless the next line is a sibling item.
+      def attach_first(bullet)
+        return unless (m = @current_stream.check(ATTACHES_FIRST))
+
+        after = @current_stream.pos + m.bytesize
+        below = @current_stream.string.byteslice(after...(document_bytes.index("\n", after) || document_bytes.length))
+        return if below.match?(bullet ? /\A[-*](?:#{ATTRS})? /o : /\A(?:#{ORDERED}|\.)(?:#{ATTRS})?(?: |$)/o)
+
+        [Text, Operator, Text].each { |tok| token tok, @current_stream.scan(tok == Operator ? /\+/ : /[ \t]+/) || '' }
+        enter_block
+        @attached = after
       end
 
       # The column of the opener that just matched behind +margin+.
@@ -1118,15 +1243,22 @@ module Rouge
         @quote_line_start == line_start ? @quote_depth_current : 0
       end
 
-      def record_quote_depth(depth)
+      # Note a blockquote marker, which stands at column +at+ if it is the first.
+      def record_quote_depth(depth, at)
         @quote_line_start = line_start_byte
         @quote_depth_current = depth
+        close_items(at) if at && !(@quote_end&.first == @quote_line_start - 1 && @quote_end[2] == at)
+        @quote_end = [line_end_byte, depth, at || @quote_end&.last]
         @quote_column = column(@current_stream.string.byteslice(@quote_line_start...@current_stream.pos)) + 1
       end
 
       def line_start_byte
         pos = @current_stream.pos
         pos.zero? ? 0 : (document_bytes.rindex("\n", pos - 1) || -1) + 1
+      end
+
+      def line_end_byte
+        document_bytes.index("\n", @current_stream.pos) || document_bytes.length
       end
 
       def definition_term_before?
@@ -1229,12 +1361,16 @@ module Rouge
       end
 
       def start_paragraph
-        enter_block(@current_stream.pos + @current_stream.match?(/[ \t]*/))
-        image = @current_stream.check(CAPTIONED_LINE)
-        return lex_text(@current_stream.check(/[ \t]/) ? :indented : :paragraph) unless image
+        return open_block(:quoteline) if state?(:quotestart)
 
-        @current_stream.pos += image.bytesize
-        lex_inline(image, Text)
+        start = line_start_byte
+        enter_block(start_of_text = @current_stream.pos + @current_stream.match?(/[ \t]*/))
+        return lex_text(:lazy) if @lazy == start - 1
+        return lex_text(:indented) if @attached == start
+
+        return lex_text(:paragraph) if start_of_text == start || @items.empty?
+
+        lex_text(in_item? ? :itemtext : :indented)
       end
 
       # Lex the tail of a fence or container opener line without leaving the
@@ -1283,12 +1419,16 @@ module Rouge
       # its item does not own or that leaves its blockquote.
       def lex_fence(closer, line_end_token, closer_tokens)
         depth = quote_depth_on_line
+        line_start = line_start_byte
         enter_block
         return unless (line_end = @current_stream.scan(/\n/))
 
         token line_end_token, line_end
         prefix = depth.positive? ? "(?:[ \\t]*>(?=[ \\t]|$)){#{depth}}[ \\t]?" : ''
-        owned = @containers.any? ? @containers.last - (depth.positive? ? @quote_column : 0) : -1
+        owned = -1
+        if @items.length > (@divs.last&.floor || 0) && @attached != line_start
+          owned = @items.last.indent - (depth.positive? ? @quote_column : 0)
+        end
         ends = ["(#{prefix})([ \\t]*)(#{closer})([ \\t]*)$"]
         ends.unshift("(?=#{prefix}#{indent_up_to(owned)}[^ \\t\\n])") unless owned.negative?
         ends.unshift("(?!#{prefix})") if depth.positive?
@@ -1303,6 +1443,8 @@ module Rouge
           weave(body.scan(/^#{prefix}/)) { yield body.gsub(/^#{prefix}/, '') }
         end
         closing.zip([Punctuation, *closer_tokens]) { |text, tok| token tok, text }
+        @quote_end = [@current_stream.pos, depth, @quote_end.last] if depth.positive? && closing.any?
+        closing.any?
       end
 
       # A pattern for an indentation of at most +width+ columns.
