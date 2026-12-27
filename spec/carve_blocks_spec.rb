@@ -296,4 +296,36 @@ RSpec.describe Rouge::Lexers::Carve do
       expect(scoped(source, 'Literal.String.Backtick').join).not_to include('+'), source
     end
   end
+
+  it 'reads inline markup over the lines of a quoted block' do
+    strong = ->(source) { scoped(source, 'Generic.Strong').join }
+    {
+      "> a *b\n> c* d\n" => 'b c', "> > a *b\n> > c* d\n" => 'b c', "- > a *b\n  > c* d\n" => 'b c',
+      "> - a *b\n>   c* d\n" => 'b   c', "> :: t\n> : a *b\n>   c*\n" => 'b   c', "> # a *b\n>   c*\n" => 'b   c',
+      "> | a |\n> ^ *b\n>   c*\n" => 'b   c', "> a *b\n> - c*\n" => 'b - c', "> ::: note\n> *b\n> c*\n> :::\n" => 'b c'
+    }.each { |source, text| expect(strong.call(source)).to eq(text), source }
+    expect(lex("> a\n>  > b\n").map(&:first).count('Punctuation')).to eq 2
+    ["> a *b\n>\n> c*\n", "> - a *b\n> - c*\n", "> a *b\n> | c* |\n", "> # a *b\n> c*\n", "> :: t\n> : a *b\n> :: c*\n"].each do |source|
+      expect(strong.call(source)).to be_empty, source
+    end
+  end
+
+  it 'reads a code span over quoted lines and an unclosed one as text' do
+    code = ->(source) { scoped(source, 'Literal.String.Backtick').join }
+    expect(code.call("> a `b\n> c` d\n")).to eq "b\n c"
+    expect(lex("> a `b\n> c` d\n")).to eq [
+      %w[Punctuation >], ['Generic.Emph', ' a '], %w[Punctuation `], ['Literal.String.Backtick', "b\n"],
+      %w[Punctuation >], ['Literal.String.Backtick', ' c'], %w[Punctuation `], ['Generic.Emph', ' d'], ['Text', "\n"]
+    ]
+    expect(code.call("> a `b\n> c\n")).to be_empty
+    expect(code.call("> a `b\nc` d\n")).to eq 'b'
+  end
+
+  it 'opens no heading or list inside a quoted paragraph' do
+    expect(headings("> a\n> # b\n> - c\n>\n> # d\n")).to eq ['d']
+    expect(scoped("> a\n> - b\n> - c\n", 'Punctuation')).to eq %w[> > >]
+    expect(scoped("> - a\n>   - b\n", 'Punctuation')).to eq %w[> - > -]
+    expect(scoped("> ![a](b)\n> c\n> ^ d\n", 'Generic.Subheading')).to be_empty
+    expect(scoped("> a\n> b\n^ d\n", 'Generic.Subheading')).to eq ['d']
+  end
 end

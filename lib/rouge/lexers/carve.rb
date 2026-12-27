@@ -100,7 +100,7 @@ module Rouge
         @patterns = {}
         @marked_line = @attached = @captionable = @quote_end = @lazy = nil
         @term_stream = @def_stream = nil
-        @term_pos = @def_pos = @quote_line_start = nil
+        @term_pos = @def_pos = @quote_line_start = @quote_start = nil
       end
 
       # A leading margin. A byte order mark at the start of a document is not
@@ -301,6 +301,8 @@ module Rouge
       PLAIN = Regexp.new("[^\n#{INLINE_STARTERS}]+").freeze
       PLAIN_LINE = /\A#{PLAIN}\z/.freeze
 
+      VERBATIM = /(!|\$\$?)?(`+)/.freeze
+
       # The document start. Front matter opens only here: Rouge 3 and 4 scan
       # without a fixed anchor, so \A alone would also match mid-document.
       state :root do
@@ -440,7 +442,8 @@ module Rouge
           # a marker may open a block of its own, so the openers are tried
           # again there.
           rule %r/#{bol}(#{MARGIN})(>)(?= |$)/ do |m|
-            at = opener_column(m[1]) if state?(:block)
+            @quote_start = opener_column(m[1]) if quote_depth_on_line.zero?
+            at = @quote_start if state?(:block)
             groups Text, Punctuation
             record_quote_depth(quote_depth_on_line + 1, at)
             remember_host(:quote)
@@ -676,22 +679,10 @@ module Rouge
         rule(/./) { plain }
       end
 
-      # A quoted line, whose code span may close on a later one.
+      # Quoted text above a line without its marks, where a code span may close.
       state :quotecontent do
-        mixin :lineverbatim
+        rule(VERBATIM) { |m| verbatim(m, open: true) }
         mixin :content
-      end
-
-      state :lineverbatim do
-        rule %r/(!)(`+)(?!`)((?:(?!(?<!`)\2(?!`))[^\n])*)((?<!`)\2(?!`)|$)/ do
-          groups Operator, Punctuation, Literal, Punctuation
-        end
-        rule %r/(\$\$?)(`+)(?!`)((?:(?!(?<!`)\2(?!`))[^\n])*)((?<!`)\2(?!`)|$)/ do
-          groups Operator, Punctuation, Str::Other, Punctuation
-        end
-        rule %r/(`+)(?!`)((?:(?!(?<!`)\1(?!`))[^\n])*)((?<!`)\1(?!`)|$)/ do
-          groups Punctuation, Str::Backtick, Punctuation
-        end
       end
 
       state :inlinecontent do
@@ -710,17 +701,7 @@ module Rouge
         # Verbatim families first: nothing inside them is markup. Literal text and
         # math are a prefix on a code span. A run of backticks closes only at a run
         # of its own length, which may stand on a later line.
-        rule %r/(!|\$\$?)?(`+)/ do |m|
-          run = m[2].length
-          @content.runs ||= backtick_runs(@current_stream.string)
-          if (at = @content.runs[run]&.bsearch { |hit| hit >= @current_stream.pos })
-            groups Operator, Punctuation
-            take(m[1].nil? ? Str::Backtick : m[1] == '!' ? Literal : Str::Other, at)
-            take(Punctuation, at + run)
-          else
-            plain
-          end
-        end
+        rule(VERBATIM) { |m| verbatim(m) }
 
         # An attribute block attached to the construct before it. It comes before
         # an editorial comment, which `{#id}` could open too (C2-I-043).
@@ -941,6 +922,8 @@ module Rouge
       def lex_text(name)
         @open_text = nil
         base = TEXTS.fetch(name).last
+        return lex_quoted(name, base) if name != :defline && quote_depth_on_line.positive?
+
         if base == Text && (image = @current_stream.check(CAPTIONED_LINE)) && owns_caption?(image)
           @current_stream.pos += image.bytesize
           @captionable = @current_stream.pos
@@ -953,22 +936,71 @@ module Rouge
           text = text[0...cut]
         end
         @current_stream.pos += text.bytesize
-        lex_inline(text, base, name == :quoteline ? :quotecontent : :content)
-        @open_text = name if @current_stream.match?(/\n?\z/) && !%i[quoteline defline].include?(name)
-        return unless name == :quoteline || name == :lazy
+        lex_inline(text, base)
+        @open_text = name if @current_stream.match?(/\n?\z/) && name != :defline
+        return unless name == :lazy
 
-        @lazy = @current_stream.pos if text.match?(/\S/)
-        @quote_end = [@current_stream.pos, 1, 0] if name == :lazy
-        @captionable = @current_stream.pos if text.match?(/\A#{IMAGE_LINE}/o)
+        @quote_end = [@current_stream.pos, 1, 0]
+        end_quoted(text)
       end
 
-      # The next term of the open definition list, at the column of its
-      # descriptions. It ends the text above it.
-      def term_end
+      # Note what may stand below the +text+ of a blockquote.
+      def end_quoted(text)
+        @lazy = @current_stream.pos if text.match?(/\S/)
+        @captionable = @current_stream.pos if text.match?(/\A#{IMAGE_LINE}\z/o)
+      end
+
+      # Lex the text of a block in a blockquote with the lines below it that carry
+      # the same marks. The marks are no part of the text.
+      def lex_quoted(name, base)
+        depth = quote_depth_on_line
+        ends = quoted_ends(name)
+        text = @current_stream.scan(/[^\n]*/)
+        # The rest of a block of one line.
+        return lex_inline(text, base) unless text.match?(/[^ \t]/)
+
+        image = text.match?(/\A#{IMAGE_LINE}/o)
+        marks = []
+        ended = false
+        below = @patterns[[:quoted, depth]] ||= /\n((?:[ \t]*>(?= |$)){#{depth}})([^\n]*)/
+        while @current_stream.check(below) && column(@current_stream[1][/\A[ \t]*/]) == @quote_start
+          mark = @current_stream[1]
+          line = "\n#{@current_stream[2]}"
+          break if (ended = ends.any? { |pattern| line.match?(pattern) })
+          break if image && marks.empty? && line.match?(/\n[ \t]*\^[ \t]/)
+
+          @current_stream.pos += @current_stream.matched_size
+          marks << mark.scan(/[ \t]+|>/).map { |part| [part == '>' ? Punctuation : Text, part] }
+          text << line
+        end
+        if marks.any?
+          @quote_line_start = line_start_byte
+          @quote_end = [@current_stream.pos, depth, @quote_end&.last]
+        end
+        open = !ended && name == :quoteline && @current_stream.check(/\n[^\n]*/)&.match?(/[^ \t\n>]/)
+        weave(marks, false) { lex_inline(text, base, open ? :quotecontent : :content) }
+        end_quoted(text) if name == :quoteline
+      end
+
+      # What ends quoted text, as the block that it belongs to does outside of a quote.
+      def quoted_ends(name)
+        return [text_end(name, @label_indent - @quote_column + 1), label_end(name)] if label_end(name)
+
+        item = @items.last if @items.last&.depth == quote_depth_on_line
+        kind = if item.nil? then :paragraph
+               elsif @marked_line == line_start_byte then item.kind == :description ? :description : :listitem
+               else in_item? ? :itemtext : :indented
+               end
+        [TEXTS.fetch(kind).first, *term_end(@quote_column - 1)]
+      end
+
+      # The next term of the open definition list, at the column of its descriptions
+      # counted from +from+. It ends the text above it.
+      def term_end(from = 0)
         item = @items.reverse_each.find { |open| open.kind == :description }
         return unless item
 
-        width = item.indent
+        width = item.indent - from
         @patterns[[:term, width]] ||= /\n(?=#{indent_up_to(width)}::[ \t]+[^ \t\n])(?!#{indent_up_to(width - 1)}::)/
       end
 
@@ -990,11 +1022,11 @@ module Rouge
         column(margin) > @items.last.indent
       end
 
-      def text_end(name)
+      def text_end(name, indent = @label_indent.to_i)
         ends = TEXTS.fetch(name).first
         return ends unless ends == :label
 
-        /\n(?=#{indent_up_to(@label_indent.to_i)}(?:[^ \t]|\z)|[ \t]*(?:\n|\z))/
+        @patterns[[:label, indent]] ||= /\n(?=#{indent_up_to(indent)}(?:[^ \t]|\z)|[ \t]*(?:\n|\z))/
       end
 
       def lex_inline(text, base, name = :content)
@@ -1077,6 +1109,19 @@ module Rouge
       # The last match, or +val+, as text that opens nothing.
       def plain(val = @current_stream[0])
         @content.tokens << [:plain, val]
+      end
+
+      # The code span, literal text or math that +m+ opens. Without its closer it is
+      # text, or goes on below content that is +open+.
+      def verbatim(m, open: false)
+        run = m[2].length
+        @content.runs ||= backtick_runs(@current_stream.string)
+        at = @content.runs[run]&.bsearch { |hit| hit >= @current_stream.pos }
+        return plain unless at || open
+
+        groups Operator, Punctuation
+        take(m[1].nil? ? Str::Backtick : m[1] == '!' ? Literal : Str::Other, at || @current_stream.string.bytesize)
+        take(Punctuation, at + run) if at
       end
 
       # Emit the content up to byte +to+ as one token.
@@ -1623,7 +1668,7 @@ module Rouge
         if prefix.empty?
           block.call(rest + body)
         else
-          weave(body.scan(/^#{prefix}/), rest.empty?) { block.call(rest + body.gsub(/^#{prefix}/, '')) }
+          weave(body.scan(/^#{prefix}/).map { |mark| [[Punctuation, mark]] }, rest.empty?) { block.call(rest + body.gsub(/^#{prefix}/, '')) }
         end
         closing.zip([Punctuation, *tokens.drop(1)]) { |text, tok| token tok, text }
         @quote_end = [@current_stream.pos, depth, @quote_end&.last] if depth.positive? && closing.any?
@@ -1672,18 +1717,19 @@ module Rouge
         "(?:#{step}{0,#{full - 1}} {0,3}|#{step}{#{full}} {0,#{rest}})"
       end
 
-      # Put the blockquote +prefixes+ back in front of the lines lexed in the block.
+      # Put the blockquote +prefixes+, each a list of tokens, back in front of the
+      # lines lexed in the block.
       def weave(prefixes, line_start = true)
         outer = @output_stream
         @output_stream = proc do |tok, val|
           val.each_line do |line|
-            outer.call(Punctuation, prefixes.shift) if line_start
+            prefixes.shift&.each { |part| outer.call(*part) } if line_start
             outer.call(tok, line)
             line_start = line.end_with?("\n")
           end
         end
         yield
-        prefixes.each { |prefix| outer.call(Punctuation, prefix) }
+        prefixes.flatten(1).each { |part| outer.call(*part) }
       ensure
         @output_stream = outer
       end
