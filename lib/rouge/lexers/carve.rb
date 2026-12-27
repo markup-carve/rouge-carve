@@ -877,9 +877,10 @@ module Rouge
       def stream_tokens(str)
         @row_end = @quote_line_start = @marked_line = nil
         @attached = @captionable = @quote_end = @lazy = nil
-        # Whether the last piece ended behind content of an unfinished line.
+        # Whether the last piece ended within a line, behind more than its margin.
         @within_line = @unfinished
-        @unfinished = str.match?(/[^ \t>\r\n][^\n]*\z/)
+        cut = str.rindex("\n")
+        @unfinished = (cut.nil? && @within_line) || str[((cut || -1) + 1)..-1].match?(/[^ \t>]/)
         push :continued if (@open_text || @open_fence) && state?(:block)
         return super unless str.include?("\r\n")
 
@@ -1531,18 +1532,20 @@ module Rouge
           token tokens.first, line_end
           @open_fence[:open] = true
         end
-        block.call(@current_stream.scan(/[^\n]*\n?/)) if open && @within_line
-        return if @current_stream.eos?
+        # The rest of a line that began in the last piece is not judged again.
+        rest = open && @within_line ? @current_stream.scan(/[^\n]*\n?/) : ''
+        return if @current_stream.eos? && rest.empty?
 
-        length = @current_stream.exist?(ends)
+        length = @current_stream.exist?(ends) unless @current_stream.eos?
         body = length ? @current_stream.peek(length - @current_stream.matched_size) : @current_stream.rest
         closing = length && @current_stream[3] ? (1..4).map { |index| @current_stream[index] } : []
         @open_fence = nil if length
         @current_stream.pos += body.bytesize + closing.sum(&:bytesize)
+        body = rest + body
         if prefix.empty?
           block.call(body)
         else
-          weave(body.scan(/^#{prefix}/)) { block.call(body.gsub(/^#{prefix}/, '')) }
+          weave(body.scan(/^#{prefix}/), rest.empty?) { block.call(body.gsub(/^#{prefix}/, '')) }
         end
         closing.zip([Punctuation, *tokens.drop(1)]) { |text, tok| token tok, text }
         @quote_end = [@current_stream.pos, depth, @quote_end&.last] if depth.positive? && closing.any?
@@ -1563,9 +1566,8 @@ module Rouge
       end
 
       # Put the blockquote +prefixes+ back in front of the lines lexed in the block.
-      def weave(prefixes)
+      def weave(prefixes, line_start = true)
         outer = @output_stream
-        line_start = true
         @output_stream = proc do |tok, val|
           val.each_line do |line|
             outer.call(Punctuation, prefixes.shift) if line_start
