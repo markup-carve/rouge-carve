@@ -83,6 +83,14 @@ module Rouge
       filenames '*.crv'
       mimetypes 'text/x-carve'
 
+      # State read from one document, which a new one must neither see nor retain.
+      start do
+        @bytes_source = @bytes = @separator_source = @separator_below = nil
+        @closers_for = @closers = @brackets_for = @brackets = nil
+        @term_stream = @def_stream = nil
+        @term_pos = @def_pos = @quote_line_start = nil
+      end
+
       # A leading margin. A byte order mark at the start of a document is not
       # content, so a block opener behind one is still a block opener.
       MARGIN = /[ \t﻿]*/.freeze
@@ -768,7 +776,7 @@ module Rouge
         # The scanner's match is read before #check replaces it.
         rule %r/\{(?=\#)/ do |m|
           brace = m[0]
-          if closer_ahead?(:criticcomment, /\#\}/, @current_stream.charpos + 1)
+          if closer_ahead?(:criticcomment, /\#\}/, @current_stream.pos + 1)
             enter_braced(:criticcomment)
           elsif (tail = @current_stream.check(ATTRS_TAIL))
             token Name::Attribute, brace
@@ -786,7 +794,7 @@ module Rouge
         BRACED.each do |char, (_, name)|
           delimiter = Regexp.escape(char)
           rule %r/\{(?=#{delimiter}(?!#{delimiter}\}))/ do
-            if closer_ahead?(name, /#{delimiter}\}/, @current_stream.charpos + 2)
+            if closer_ahead?(name, /#{delimiter}\}/, @current_stream.pos + 2)
               enter_braced(name)
             else
               token plain_token
@@ -794,14 +802,14 @@ module Rouge
           end
         end
         rule %r/\{(?=>>)/ do
-          if closer_ahead?(:criticnote, /<<\}/, @current_stream.charpos + 3)
+          if closer_ahead?(:criticnote, /<<\}/, @current_stream.pos + 3)
             enter_braced(:criticnote, 2)
           else
             token plain_token
           end
         end
         rule %r/\{(?=%)/ do
-          if closer_ahead?(:bracedcomment, /%\}/, @current_stream.charpos + 1)
+          if closer_ahead?(:bracedcomment, /%\}/, @current_stream.pos + 1)
             token Comment::Preproc
             push :bracedcomment
             push :preprocchar
@@ -1115,17 +1123,16 @@ module Rouge
       # on its line; otherwise it is plain text. `/*` and `*/` open bold
       # italic first, with the engine's guards for each order.
       def open_bare(char)
-        text = @current_stream.string
-        pos = @current_stream.charpos
-        before = pos > 1 ? text[pos - 2] : nil
+        pos = @current_stream.pos
+        before = char_before(pos - 1)
         before = nil if before == "\n"
-        after = text[pos]
+        after, second, third = @current_stream.peek(12).scrub.chars
         name, _, refused_before, refused_after = BARE[char]
 
         limit = enclosing_closer(pos)
 
         if char == '*' && after == '/' && !before.to_s.match?(/[\w*\/]/) &&
-           text[pos + 1].to_s.match?(/\S/) && !(text[pos + 1] == '*' && text[pos + 2].to_s.match?(/[\s*]/)) &&
+           second.to_s.match?(/\S/) && !(second == '*' && third.to_s.match?(/[\s*]/)) &&
            closer_ahead?(:italicbold, COMBINED_CLOSERS[:italicbold], pos + 2, masked: :combined, before: limit)
           token Punctuation
           push :italicbold
@@ -1162,9 +1169,8 @@ module Rouge
       # A closer candidate inside a bare run, just consumed: it closes unless
       # the character before it is one +refused_before+ matches.
       def close_bare(refused_before)
-        text = @current_stream.string
-        at = @current_stream.charpos - @current_stream[0].length
-        if at.positive? && !text[at - 1].match?(refused_before)
+        before = char_before(@current_stream.pos - @current_stream.matched_size)
+        if before && !before.match?(refused_before)
           token Punctuation
           pop!
         else
@@ -1194,39 +1200,62 @@ module Rouge
       # A masked line hides what a bare closer cannot reach into: escapes,
       # code spans, braced inlines, link destinations and autolinks. A bare
       # run's line also ends at a trailing comment, which takes its closer.
-      def closer_ahead?(key, pattern, from = @current_stream.charpos, masked: nil, before: nil)
+      def closer_ahead?(key, pattern, from = @current_stream.pos, masked: nil, before: nil)
         at = closer_at(key, pattern, from, masked: masked)
         !at.nil? && (before.nil? || at < before)
       end
 
       # The position of the first match of +pattern+ on the current line at or
       # after +from+, or nil.
-      def closer_at(key, pattern, from = @current_stream.charpos, masked: nil)
+      def closer_at(key, pattern, from = @current_stream.pos, masked: nil)
         stream = @current_stream
         unless @closers_for.equal?(stream)
           @closers_for = stream
           @closers = {}
         end
-        pos = stream.charpos
+        pos = stream.pos
         entry = @closers[key]
         unless entry && pos >= entry[0] && pos <= entry[1]
-          text = stream.string
-          first = pos.zero? ? 0 : (text.rindex("\n", pos - 1) || -1) + 1
-          last = text.index("\n", pos) || text.length
-          line = text[first...last]
+          first = line_start_byte
+          last = document_bytes.index("\n", pos) || document_bytes.bytesize
+          line = stream.string.byteslice(first...last)
           line = mask_opaque(line) if masked
           line = line[0...line.index('%%')] if masked == :bare && line.include?('%%')
-          hits = []
-          line.scan(pattern) { hits << first + Regexp.last_match.begin(0) }
-          entry = @closers[key] = [first, last, hits]
+          entry = @closers[key] = [first, last, match_bytes(line, pattern, first)]
         end
         entry[2].bsearch { |at| at >= from }
+      end
+
+      # The byte position in the document of each match of +pattern+ in +text+,
+      # which starts at +first+. Character positions would cost a walk from the
+      # start of the document each.
+      def match_bytes(text, pattern, first)
+        scanner = StringScanner.new(text, fixed_anchor: true)
+        hits = []
+        while scanner.scan_until(pattern)
+          hits << first + scanner.pos - scanner.matched_size if !block_given? || yield(scanner.matched)
+        end
+        hits
+      end
+
+      # The character that ends at byte +pos+, or nil at the document start.
+      def char_before(pos)
+        @current_stream.string.byteslice([pos - 4, 0].max...pos).scrub[-1] if pos.positive?
+      end
+
+      # The document as bytes, where a search for a line end takes a byte offset.
+      def document_bytes
+        text = @current_stream.string
+        return @bytes if @bytes_source.equal?(text)
+
+        @bytes_source = text
+        @bytes = text.b
       end
 
       OPAQUE = /\\.|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|\]\([^)\n]*\)|<[^<>\s]+>/.freeze
 
       def mask_opaque(line)
-        line = line.gsub(OPAQUE) { |span| "\u0001" * span.length }
+        line = line.gsub(OPAQUE) { |span| "\u0001" * span.bytesize }
         # Braced inlines pair up in code: a regex scanning from every unclosed
         # `{*` to the end of the line is quadratic. Once a kind has no closer
         # left, no later opener of that kind can have one either.
@@ -1236,8 +1265,9 @@ module Rouge
             close = line.index("#{kind}}", open + 3)
             break unless close
 
-            line[open...close + 2] = "\u0001" * (close + 2 - open)
-            at = close + 2
+            mask = "\u0001" * line[open...close + 2].bytesize
+            line[open...close + 2] = mask
+            at = open + mask.length
           end
         end
         line
@@ -1248,19 +1278,17 @@ module Rouge
       # The brackets of one block are found in one pass and reused, so a run
       # of unclosed openers does not rescan it once each.
       def after_colon?
-        text = @current_stream.string
-        at = @current_stream.charpos - @current_stream[0].length
-        at.positive? && text[at - 1] == ':' && !(at > 1 && text[at - 2] == '\\')
+        at = @current_stream.pos - @current_stream.matched_size
+        char_before(at) == ':' && char_before(at - 1) != '\\'
       end
 
       def typed_opener?
-        text = @current_stream.string
-        at = @current_stream.charpos
-        return false unless at > 1 && text[at - 1] == "\n"
-        return true if text[at - 2] == "\n"
+        at = @current_stream.pos
+        return false unless at > 1 && document_bytes[at - 1] == "\n"
+        return true if document_bytes[at - 2] == "\n"
 
-        start = text.rindex("\n", at - 2)
-        text[(start ? start + 1 : 0)...(at - 1)].match?(ATTRS_ONLY)
+        start = document_bytes.rindex("\n", at - 2)
+        @current_stream.string.byteslice((start ? start + 1 : 0)...(at - 1)).match?(ATTRS_ONLY)
       end
 
       def continue_label(match)
@@ -1270,25 +1298,25 @@ module Rouge
 
       def bracket_ahead?
         stream = @current_stream
-        pos = stream.charpos
+        pos = stream.pos
         scope = body_scope
         @brackets = {} unless @brackets_for.equal?(stream)
         @brackets_for = stream
         entry = @brackets[scope]
         unless entry && pos < entry[0]
-          text = stream.string
-          last = body_end(text, pos, scope)
-          hits = []
-          text[pos...last].scan(BRACKET_SCAN) { hits << pos + $~.begin(0) if $~[0] == ']' }
-          entry = @brackets[scope] = [last, hits]
+          last = body_end(stream.string, pos, scope)
+          body = stream.string.byteslice(pos...last)
+          entry = @brackets[scope] = [last, match_bytes(body, BRACKET_SCAN, pos) { |match| match == ']' }]
         end
         entry[1].bsearch { |at| at >= pos } ? scope : nil
       end
 
       # Where a body opened at +pos+ must end: the first block end after it.
       def body_end(text, pos, scope)
-        ends = BODY_ENDS[scope]
-        text.index(ends, pos) || text.length
+        scanner = StringScanner.new(text)
+        scanner.pos = pos
+        length = scanner.exist?(BODY_ENDS[scope])
+        length ? pos + length - 1 : text.bytesize
       end
 
       BRACKET_SCAN = /\\.|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|\]/.freeze
@@ -1306,21 +1334,6 @@ module Rouge
         :para
       end
 
-      # Whether +closer+ matches a line below the current position. A miss
-      # is remembered per +key+, because every later opener of the same kind
-      # would miss too - without that, a run of unclosed openers rescans the
-      # rest of the document once each.
-      def closer_below?(closer, key, from = @current_stream.charpos)
-        stream = @current_stream
-        @closer_misses = {} unless @closer_misses_for.equal?(stream)
-        @closer_misses_for = stream
-        return false if @closer_misses[key]
-
-        found = stream.string.index(closer, from)
-        @closer_misses[key] = true unless found
-        !found.nil?
-      end
-
       # Enter the state of a block whose opener just matched, or none for an
       # opener that is a single token. After a blockquote marker the opener
       # replaces the quote's start state, and a single-token opener hands the
@@ -1336,9 +1349,7 @@ module Rouge
       end
 
       def remember_host(kind)
-        @host_stream = @current_stream
         @last_host_pos = @current_stream.pos
-        @last_host_kind = kind
         if kind == :term
           @term_stream = @current_stream
           @term_pos = @last_host_pos
@@ -1346,12 +1357,6 @@ module Rouge
         elsif kind != :quote
           @term_pos = nil
         end
-        @host_scan = StringScanner.new(@current_stream.string)
-        @host_scan.pos = @last_host_pos
-        @host_scan.scan(/[^\n]*\n/)
-        @host_scan_valid = true
-        @host_scan_fence = nil
-        @host_scan_previous = nil
       end
 
       def quote_depth_on_line
@@ -1365,59 +1370,8 @@ module Rouge
       end
 
       def line_start_byte
-        text = @current_stream.string
         pos = @current_stream.pos
-        pos -= 1 while pos.positive? && text.getbyte(pos - 1) != 10
-        pos
-      end
-
-      def next_line_after_current
-        scan = StringScanner.new(@current_stream.string)
-        scan.pos = @current_stream.pos
-        return nil unless scan.scan(/[^\n]*\n/)
-
-        scan.scan(/[^\n]*/)
-      end
-
-      def quote_level_follows?(depth)
-        line = next_line_after_current
-        return false unless line
-        depth.times do
-          return false unless line.start_with?('> ')
-
-          line = line[2..]
-        end
-        !line.empty? && !line.match?(/\A[ \t]/)
-      end
-
-      def continuation_host_before?
-        return false unless @host_stream.equal?(@current_stream) && @last_host_pos
-        return false if @last_host_kind == :term
-        return false if @last_host_kind == :quote && !quote_block_follows?
-
-        return false unless @host_scan_valid
-
-        limit = @current_stream.pos
-        while (line = @host_scan.check(/[^\n]*\n/))
-          break if @host_scan.pos + line.bytesize > limit
-
-          @host_scan.scan(/[^\n]*\n/)
-          line = line.chomp("\n")
-          if @host_scan_fence
-            fence = @host_scan_fence
-            @host_scan_fence = nil if line.match?(/\A#{Regexp.escape(fence)}[#{Regexp.escape(fence[0])}]*[ \t]*\z/)
-          elsif line.match?(/\A[ \t]*\z/)
-            @host_scan_valid = false
-          elsif (opening = line.match(/\A(`{3,}|~{3,})/))
-            @host_scan_valid = false unless @host_scan_previous&.match?(/\A\+[ \t]*\z/)
-            @host_scan_fence = opening[1]
-          elsif line.match?(/\A(?:\#{1,6} +|::{1,}|\^ +|\||(?:[-*_][ \t]*){3,}|\[[^\]]+\]: )/)
-            @host_scan_valid = false unless @host_scan_previous&.match?(/\A\+[ \t]*\z/)
-          end
-          @host_scan_previous = line
-          return false unless @host_scan_valid
-        end
-        true
+        pos.zero? ? 0 : (document_bytes.rindex("\n", pos - 1) || -1) + 1
       end
 
       def definition_term_before?
@@ -1446,7 +1400,6 @@ module Rouge
         text = @current_stream.string
         unless @separator_source.equal?(text)
           @separator_source = text
-          @separator_bytes = text.b
           @separator_below = {}
         end
         start = line_start_byte
@@ -1456,12 +1409,12 @@ module Rouge
           line
         end
         indent = ->(line) { line[/\A[ \t]*/].gsub("\t", '    ').length }
-        column = indent.call(strip.call(text.byteslice(start...(@separator_bytes.index("\n", start) || text.bytesize))))
+        column = indent.call(strip.call(text.byteslice(start...(document_bytes.index("\n", start) || text.bytesize))))
         term = nil
         below = nil
         finish = start - 1
         while finish.positive?
-          from = (@separator_bytes.rindex("\n", finish - 1) || -1) + 1
+          from = (document_bytes.rindex("\n", finish - 1) || -1) + 1
           line = strip.call(text.byteslice(from...finish))
           finish = from - 1
           next if line.strip.empty?
@@ -1508,18 +1461,6 @@ module Rouge
           blank = false
           !rest.match?(/\A(?:\#{1,6} +|:{3,}|> |\||::|`{3,}|~{3,}|(?:[-*_][ \t]*){3,}\z)/)
         end
-      end
-
-      def quote_block_follows?
-        line = next_line_after_current
-        return false unless line
-        return false if line.empty? || line.match?(/\A[ \t]/)
-
-        while line.start_with?('> ')
-          line = line[2..]
-          return false if line.empty? || line.match?(/\A[ \t]/)
-        end
-        line != '>'
       end
 
       def continue_paragraph(name)
@@ -1573,8 +1514,7 @@ module Rouge
       def push_fence(opener, language)
         char = Regexp.escape(opener[0])
         width = opener.length
-        line_start = (@current_stream.string.rindex("\n", @current_stream.charpos - 1) || -1) + 1
-        margin = @current_stream.string[line_start...@current_stream.charpos][/^[ \t]*/]
+        margin = @current_stream.string.byteslice(line_start_byte...@current_stream.pos)[/^[ \t]*/]
         closer = %r/^#{Regexp.escape(margin)}#{char}{#{width},}[ \t]*$/
 
         sublexer = fence_lexer(language)
@@ -1609,9 +1549,7 @@ module Rouge
       # fence too, while a deeper marker is payload.
       def push_quoted_fence(char, width, sublexer)
         pop!
-        text = @current_stream.string
-        pos = @current_stream.charpos
-        line = text[((text.rindex("\n", pos - 1) || -1) + 1)...pos]
+        line = @current_stream.string.byteslice(line_start_byte...@current_stream.pos)
         depth = line[/\A#{QUOTE_PREFIX}/].to_s.count('>')
         prefix = %r/(?:[ \t]*>(?=[ \t]|$)){#{depth}}[ \t]?/
 
@@ -1642,7 +1580,9 @@ module Rouge
         return CsvTable.new if language == 'csv'
         return TsvTable.new if language == 'tsv'
 
-        Lexer.find_fancy(language)
+        lexer = Lexer.find_fancy(language)
+        # Rouge's escape lexer drops its delimiters, which are source here.
+        lexer.is_a?(Escape) ? nil : lexer
       rescue StandardError
         nil
       end
