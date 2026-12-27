@@ -1067,7 +1067,7 @@ module Rouge
         \\. | `+ | (?<![^#{SPACE}])%%[^\n]* | #{ATTRS} | \{% | \{>> | \{\#(?!\#\})
         | <(?:[a-zA-Z][\w+.-]*:[^<>\s]+|[^<>\s@]+@[^<>\s]+)>
         | \[\^#{LABEL_TEXT}\] | \[\+?@[^\[\]\n]+\] | \{\^ | !{2,}
-        | !?#{LABEL}(?:\(#{LINK_TARGET}\)|#{LABEL}|(?=#{ATTRS}|#{EMPTY_ATTRS}))
+        | !?#{LABEL}(?:\(#{LINK_TARGET}\)|#{LABEL}) | #{LABEL}(?=#{ATTRS}|#{EMPTY_ATTRS})
         | (?<mark>\^\[ | (?:(?<!:)|(?<=\\:)):#{EXT_NAME}\[ | [\[\]])
       /mx.freeze
       PIPES = /\\.|`+|(?<mark>\|)/m.freeze
