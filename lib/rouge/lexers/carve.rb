@@ -1245,11 +1245,11 @@ module Rouge
 
       # The document as bytes, where a search for a line end takes a byte offset.
       def document_bytes
-        text = @current_stream.string
-        return @bytes if @bytes_source.equal?(text)
+        # A caller may change its string between two continued calls, so the scanner is the key.
+        return @bytes if @bytes_source.equal?(@current_stream)
 
-        @bytes_source = text
-        @bytes = text.b
+        @bytes_source = @current_stream
+        @bytes = @current_stream.string.b
       end
 
       OPAQUE = /\\.|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)|\]\([^)\n]*\)|<[^<>\s]+>/.freeze
@@ -1398,8 +1398,8 @@ module Rouge
       # definition list and is paragraph text (markup-carve/carve#3458).
       def separator_below_term?
         text = @current_stream.string
-        unless @separator_source.equal?(text)
-          @separator_source = text
+        unless @separator_source.equal?(@current_stream)
+          @separator_source = @current_stream
           @separator_below = {}
         end
         start = line_start_byte
