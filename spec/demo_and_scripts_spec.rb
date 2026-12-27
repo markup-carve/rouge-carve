@@ -14,6 +14,12 @@ RSpec.describe 'The demo and the scripts' do
     expect(demo).to eq File.read(File.expand_path('../lib/rouge/demos/carve', __dir__), encoding: 'utf-8')
   end
 
+  it 'keeps a demo file that was set' do
+    lexer = Class.new(Rouge::Lexers::Carve)
+    lexer.demo_file(__FILE__)
+    expect(lexer.demo).to eq File.read(__FILE__, encoding: 'utf-8')
+  end
+
   it 'spells the demo in Carve 0.2' do
     expect(demo).to include '{_underline_}'
     expect(demo).to match(/\|\n\^ Table 1/)
@@ -41,7 +47,7 @@ RSpec.describe 'The demo and the scripts' do
       { 'examples' => [], 'extensions' => [], 'clause-cases' => cases }.each do |name, entries|
         File.write(File.join(dir, "#{name}.json"), JSON.dump(cases: entries))
       end
-      expect(CorpusSources.each(root).to_a).to eq [['clause-cases.json#a', "a\n"], ['clause-cases.json#e', "e\n"]]
+      expect(CorpusSources.each(root).to_a).to eq [['clause-cases.json#a', "a\n"], ['clause-cases.json#f', "a_b_\n"], ['clause-cases.json#e', "e\n"]]
     end
   end
 end

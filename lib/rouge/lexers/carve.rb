@@ -77,7 +77,9 @@ module Rouge
 
       # Rouge looks in its own gem, and up to version 4 it ignores a path that was set.
       def self.demo_file(*args)
-        args.empty? ? Pathname.new(File.expand_path('../demos/carve', __dir__)) : super
+        return super unless args.empty?
+
+        @demo_file || Pathname.new(File.expand_path('../demos/carve', __dir__))
       end
 
       title 'Carve 0.2'
