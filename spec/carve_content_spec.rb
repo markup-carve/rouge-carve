@@ -95,12 +95,17 @@ RSpec.describe Rouge::Lexers::Carve do
       expect(scoped(source, 'Name.Function').last).to eq(last), source
       expect(lex(source).last).to eq(['Text', ' z']), source
     end
+    [':kbd[x ^[n](b] y) z', ':kbd[x :i[n](b] y) z', ':kbd[x [^n](b] y) z'].each do |source|
+      expect(lex(source).last).to eq(['Text', ' y) z']), source
+    end
     expect(lex("^[x {=y] z\nmore =} after").last).to eq ['Text', " z\nmore =} after"]
   end
 
   it 'takes an empty attribute block on a span or an extension only, and an empty comment' do
     expect(lex('[a]{} b')).to eq [['Name.Entity', '[a]'], ['Name.Attribute', '{}'], ['Text', ' b']]
     expect(scoped("::embed[a]{}\n# Next\n", 'Generic.Heading')).to eq ['Next']
+    expect(scoped("::embed[a]{}\n", 'Name.Attribute') + scoped(':kbd[a]{}', 'Name.Attribute')).to eq %w[{} {}]
+    expect(lex('^[a]{} b').last).to eq ['Text', '{} b']
     expect(lex('a {} b')).to eq [['Text', 'a {} b']]
     expect(scoped('a {%%} *b* {% c %} end', 'Generic.Strong')).to eq ['b']
     expect(scoped('a {##} b {# c #} end', 'Comment')).to eq [' c ']
@@ -121,6 +126,13 @@ RSpec.describe Rouge::Lexers::Carve do
     end
     expect(tokens.map { |token, value| [token.qualname, value] })
       .to eq [['Text', "intro\n"], ['Text', "- lazy\n"], ['Text', "\n"], %w[Punctuation -], ['Text', " item\n"]]
+  end
+
+  it 'counts blockquotes anew in each piece' do
+    lexer = described_class.new
+    lexer.lex("> top\n").to_a
+    tokens = lexer.continue_lex("> | a |\n> + b |\n").to_a
+    expect(tokens.map { |token, value| [token.qualname, value] }).to include %w[Operator +]
   end
 
   it 'reads a heading behind any indentation' do

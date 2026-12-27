@@ -328,7 +328,7 @@ module Rouge
             groups Text, Punctuation, Name::Function, Punctuation
             lex_inline(m[5], Name::Function)
             token Punctuation, m[6]
-            lex_info_string(m[7])
+            lex_info_string(m[7], /#{ATTRS}|#{EMPTY_ATTRS}/o)
             open_block
           end
 
@@ -751,10 +751,9 @@ module Rouge
         rule %r/\]/ do
           next plain unless @content.closes.delete(@current_stream.pos - 1)
 
-          @content.limits.pop
           @content.tokens << [:body_end]
           token Punctuation
-          empty = @current_stream.scan(EMPTY_ATTRS)
+          empty = @content.limits.pop.last && @current_stream.scan(EMPTY_ATTRS)
           token Name::Attribute, empty if empty
         end
 
@@ -821,7 +820,7 @@ module Rouge
       # which hold the line ends in order. A host may hand over a document in
       # pieces, so text that ran up to the end of the last one may go on here.
       def stream_tokens(str)
-        @row_end = @marked_line = nil
+        @row_end = @quote_line_start = @marked_line = nil
         push :continued if @open_text && state?(:block)
         return super unless str.include?("\r\n")
 
@@ -835,7 +834,7 @@ module Rouge
       # byte positions in it, each found once so that a run of unclosed openers
       # stays linear. A plain character's token is only known when the emphasis
       # around it is, so it is kept as :plain and a bare delimiter as :mark. The last
-      # limit is where the innermost open body ends.
+      # limit is where the innermost open body ends, and whether that is an extension's.
       Content = Struct.new(:tokens, :closers, :runs, :pairs, :closes, :limits)
 
       # Lex the text of the block +name+, from here to where that text ends.
@@ -951,7 +950,7 @@ module Rouge
       # ends inside the body it opened in.
       def braced(tok, closing, mark_token = Punctuation, text_size: 2, least: 1)
         at = closer(closing, @current_stream.pos + least)
-        if at && at < (@content.limits.last || Float::INFINITY)
+        if at && at < (@content.limits.last&.first || Float::INFINITY)
           token mark_token
           take(tok, at)
           take(mark_token, at + closing.length)
@@ -987,7 +986,7 @@ module Rouge
 
       def open_body(tok)
         @content.closes[@body_end] = true
-        @content.limits << @body_end
+        @content.limits << [@body_end, tok == Name::Function]
         @content.tokens << [:body, tok]
       end
 
@@ -995,12 +994,20 @@ module Rouge
         pairs = {}
         open = []
         each_unhidden(text, BRACKETS) do |char, at|
-          next open << at if char == '['
+          next open << [at, link_label?(text, at)] if char == '['
 
-          pairs[open.pop] = at if open.any?
+          start, link = open.pop
+          pairs[start] = at if start
+          link
         end
         pairs
       end
+
+      # Whether the bracket at +at+ may open a link label, which only a span does.
+      def link_label?(text, at)
+        !text.byteslice(at + 1, 2).b.match?(/\A(?:\^|\+?@)/) && !text.byteslice([at - 80, 0].max...at).b.match?(NOT_A_SPAN)
+      end
+      NOT_A_SPAN = /(?:(?<!\{)\^|:#{EXT_NAME})\z/n.freeze
 
       # An escape or a backtick run, either of which may hide what follows. A
       # bracket is also hidden by the constructs whose text is not inline content.
@@ -1012,6 +1019,7 @@ module Rouge
       HIDES = { '{%' => '%}', '{#' => '#}' }.freeze
 
       # Yield each one-character match of +pattern+ outside escapes and code spans.
+      # A destination follows where the block says so.
       def each_unhidden(text, pattern)
         runs = nil
         scanner = StringScanner.new(text, fixed_anchor: true)
@@ -1025,8 +1033,8 @@ module Rouge
             at = closer(closing, scanner.pos)
             scanner.pos = at + 2 if at
           elsif found.length == 1
-            yield found, scanner.pos - 1
-            scanner.skip(/\(#{LINK_TARGET}\)/o) if found == ']'
+            linked = yield(found, scanner.pos - 1)
+            scanner.skip(/\(#{LINK_TARGET}\)/o) if found == ']' && linked
           end
         end
       end
@@ -1289,7 +1297,7 @@ module Rouge
       # Lex the tail of a fence or container opener line without leaving the
       # current state: a quoted title, a bracketed label and an attribute
       # block, each as its own token.
-      def lex_info_string(text)
+      def lex_info_string(text, attrs = ATTRS)
         return if text.nil? || text.empty?
 
         scanner = StringScanner.new(text)
@@ -1298,7 +1306,7 @@ module Rouge
             token Str::Double, m
           elsif (m = scanner.scan(%r/\[[^\]\n]*\]/))
             token Name::Label, m
-          elsif (m = scanner.scan(ATTRS))
+          elsif (m = scanner.scan(attrs))
             token Name::Attribute, m
           else
             token Text, scanner.getch
