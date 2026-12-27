@@ -87,7 +87,7 @@ module Rouge
       start do
         @bytes_source = @bytes = @separator_source = @separator_below = nil
         @content = @row_end = @open_text = @open_fence = @unfinished = nil
-        @piece_length = @last_line = nil
+        @piece_length = @text_above = @line_open = nil
         @items = []
         @divs = []
         @marked_line = @attached = @captionable = @quote_end = @lazy = nil
@@ -888,7 +888,7 @@ module Rouge
         @quote_line_start = @marked_line = nil
         # What the last piece ended with holds for the first line of this one.
         length = @piece_length || 0
-        @line_above = @last_line
+        @text_above_piece = @text_above
         @row_end, @attached, @captionable, @lazy = [@row_end, @attached, @captionable, @lazy].map { |at| at && at - length }
         @quote_end = [@quote_end.first - length, *@quote_end.drop(1)] if @quote_end
         # The line that the last pieces left unfinished, or :content once it can
@@ -899,7 +899,7 @@ module Rouge
         @unfinished += str[((cut || -1) + 1)..-1] unless @unfinished == :content
         @unfinished = :content unless @unfinished == :content || @unfinished.match?(/\A(?=.{0,999}\z)[ \t>]*[`%:]*[ \t]*\z/)
         push :continued if (@open_text || @open_fence) && state?(:block)
-        keep_last_line(str)
+        keep_line_state(str)
         return super unless str.include?("\r\n")
 
         ends = str.scan(/\r?\n/).each
@@ -909,14 +909,15 @@ module Rouge
       private
 
       # A host may reuse its buffer, so nothing is read from the last piece later.
-      def keep_last_line(str)
+      def keep_line_state(str)
         return @piece_length = 0 if str.empty?
 
         @piece_length = str.bytesize - str.scan("\r\n").length
         finish = str.end_with?("\n") ? str.length - 1 : str.length
         start = finish.zero? ? nil : str.rindex("\n", finish - 1)
-        begun = @line_so_far == :content ? 'x' : @line_so_far unless start
-        @last_line = "#{begun}#{str[((start || -1) + 1)...finish].delete("\r")}"
+        text = str[((start || -1) + 1)...finish].match?(/[^ \t>\r]/)
+        @text_above = text || (!start && @line_open && @text_above)
+        @line_open = finish == str.length
       end
 
       # A piece of inline content: its tokens so far, and per kind of closer the
@@ -1292,7 +1293,7 @@ module Rouge
         above = line_start_byte - 1
         return false if @attached == above + 1
         return false unless (in_item? && !@items.last.attached) || @quote_end&.first == above
-        return @line_above.to_s.match?(/[^ \t>]/) if above.negative?
+        return @text_above_piece if above.negative?
 
         document_bytes.byteslice(((document_bytes.rindex("\n", above - 1) || -1) + 1)...above).match?(/[^ \t>]/n)
       end
@@ -1314,7 +1315,9 @@ module Rouge
         depth = quote_depth_on_line
         run.each_char.with_index { |char, index| @items << Item.new(at + index, depth, kind, @attached == start, at + index + 2) unless char == ' ' }
         line = @current_stream.string.byteslice(start...@current_stream.pos)
-        @items.last.content = column(line + @current_stream.check(/ */))
+        # A task box is part of the content (C2-B-027).
+        box = line[/#{TASK_BOX}\z/o]
+        @items.last.content = column(box ? line.delete_suffix(box) : line + @current_stream.check(/ */))
         return if kind == :item && !state?(:quotestart) && attach_first(bullet)
         return open_block(text, quoted) unless @current_stream.match?(/ *#{ITEM_BLOCK}/o)
 
@@ -1545,6 +1548,8 @@ module Rouge
         end
       end
 
+      LONE_PLUS = '(?!(?<!^\n)\+[ \t]*$)(?:(?<!^\+\n|^\+[ \t]\n)|(?<=^\n\+\n|^\n\+[ \t]\n))'
+
       # Lex a fence whose opener line was just read. It ends at a line of nothing
       # but the run +closer+ at any indentation, or without one before a line that
       # its item does not own or that leaves its blockquote.
@@ -1556,21 +1561,23 @@ module Rouge
         enter_block
         prefix = depth.positive? ? "(?:[ \\t]*>(?=[ \\t]|$)){#{depth}}[ \\t]?" : ''
         ends = ["(#{prefix})([ \\t]*)(#{closer})([ \\t]*)$"]
-        # A lone `+` and the line below it stay in a fence at the content column
-        # of its item (C2-B-256).
-        lone_plus = '(?!(?<=[^\\n]\\n)\\+[ \\t]*$)(?<![^\\n]\\n\\+\\n|[^\\n]\\n\\+[ \\t]\\n)'
         owners = @attached == line_start ? [] : @items.drop(floor)
         inner, outer = owners.reverse.partition { |item| item.depth == depth }.map(&:first)
-        ends.unshift("(?=#{prefix}#{indent_up_to(inner.indent - (depth.positive? ? @quote_column : 0))}[^ \\t\\n])#{lone_plus if depth.zero? && inner.kind == :item && (marked || opener >= inner.content)}") if inner
+        ends.unshift("(?=#{prefix}#{indent_up_to(inner.indent - (depth.positive? ? @quote_column : 0))}[^ \\t\\n])") if inner
+        # A lone `+` and the line below it stay in a fence at the content column
+        # of its item, unless a blank line is above (C2-B-242, C2-B-256).
+        if inner && depth.zero? && inner.kind == :item && (marked || opener >= inner.content)
+          plus_ends = /^(?:#{[ends.first + LONE_PLUS, *ends.drop(1)].join('|')})/
+        end
         ends.unshift("(?=#{indent_up_to(outer.indent)}[^ \\t\\n])") if outer
         ends.unshift("(?!#{prefix})") if depth.positive?
-        read_fence(ends: /^(?:#{ends.join('|')})/, prefix: prefix, tokens: [line_end_token, *closer_tokens], depth: depth, block: block)
+        read_fence(ends: /^(?:#{ends.join('|')})/, plus_ends: plus_ends, prefix: prefix, tokens: [line_end_token, *closer_tokens], depth: depth, block: block)
       end
 
       # Read a fence from its first line end, or from the start of the next piece
       # of a document, up to what +ends+ it.
-      def read_fence(ends:, prefix:, tokens:, depth:, block:, open: false)
-        @open_fence = { ends: ends, prefix: prefix, tokens: tokens, depth: depth, block: block, open: open }
+      def read_fence(ends:, plus_ends:, prefix:, tokens:, depth:, block:, open: false)
+        @open_fence = { ends: ends, plus_ends: plus_ends, prefix: prefix, tokens: tokens, depth: depth, block: block, open: open }
         unless open
           unless (line_end = @current_stream.scan(/\n/))
             @open_fence = nil unless @current_stream.eos?
@@ -1580,6 +1587,8 @@ module Rouge
           token tokens.first, line_end
           @open_fence[:open] = true
         end
+        # The pattern cannot see a blank line that is already read.
+        ends = plus_ends if plus_ends && (open ? @text_above_piece : !@current_stream.check(/[ \t]*\n/))
         rest = ''
         unless !open || @line_so_far.empty?
           return if @line_so_far != :content && end_unfinished_line(ends, tokens)
