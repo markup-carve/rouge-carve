@@ -84,4 +84,33 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(headings("# H\n  ```\n  x\n  ```\n")).to eq ['H']
     expect(headings("# H\n  more\n").join).to eq 'H  more'
   end
+
+  it 'keeps a fence open over the pieces of a document' do
+    [["```\n", "# In\n```\n\n# Out\n"], ["> ```", "\n> # In\n> ```\n\n# Out\n"], ["- ```\n  a\n", "  # In\n# Out\n"]].each do |first, second|
+      lexer = described_class.new
+      tokens = lexer.lex(first).to_a + lexer.continue_lex(second).to_a
+      expect(tokens.map(&:last).join).to eq first + second
+      expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last)).to eq ['Out']
+    end
+  end
+
+  it 'closes an item with its quote, at a quote outside it and at an attribute line' do
+    expect(headings("> - a\n\n   ```\n# x\n   ```\n\n# After\n")).to eq ['After']
+    expect(headings("- > ```\n  > x\n> # After\n")).to eq ['After']
+    expect(headings("- a\n\n{#id}\n  ```\n# x\n  ```\n\n# After\n")).to eq ['After']
+  end
+
+  it 'opens a list below the heading of an item' do
+    expect(headings("- # H\n    - child\n")).to eq ['H']
+    expect(headings("# H\n    - more\n").join).to eq 'H    - more'
+    expect(headings("\t# H\n\t more\n").join).to eq "H\t more"
+  end
+
+  it 'reads the task box behind several markers' do
+    expect(scoped("- - [x] > q\n", 'Name.Constant')).to eq ['[x]']
+  end
+
+  it 'reads an opener behind a very deep indentation' do
+    expect(lex("\t" * 100_001 + "- ```\n").map(&:last).join.length).to eq 100_007
+  end
 end

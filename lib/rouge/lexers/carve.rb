@@ -86,7 +86,7 @@ module Rouge
       # State read from one document, which a new one must neither see nor retain.
       start do
         @bytes_source = @bytes = @separator_source = @separator_below = nil
-        @content = @row_end = @open_text = nil
+        @content = @row_end = @open_text = @open_fence = nil
         @containers = []
         @marked_line = nil
         @term_stream = @def_stream = nil
@@ -211,6 +211,8 @@ module Rouge
 
       # A heading may run on over indented lines, up to such a block.
       LABEL_END = /\n(?=#{MARGIN}(?:#{INTERRUPT}))/.freeze
+      # The same in an item, where a list may interrupt it.
+      ITEM_LABEL_END = /\n(?=#{MARGIN}(?:#{INTERRUPT}|#{LIST_MARKER}))/.freeze
 
       # The text of each block: the match that ends it, whose first character is
       # the line end, and the token of its plain characters. A paragraph ends at a
@@ -393,8 +395,9 @@ module Rouge
           end
 
           # Bullets. A run of markers on one line opens nested lists at once
-          # (`- - A`), and attributes may be glued straight onto the marker.
-          rule %r/#{bol}(#{MARGIN})((?:[-*] +)*[-*](?:#{ATTRS})?)(?= +[ \t]*[^ \t\n])/ do |m|
+          # (`- - A`), and attributes may be glued straight onto the marker. The
+          # marker of a task item is left to the rule above.
+          rule %r/#{bol}(#{MARGIN})((?:[-*] +)*?[-*](?= +[-*](?:#{ATTRS})? +\[[^\]\n]\] +[ \t]*[^ \t\n])|(?:[-*] +)*[-*](?:#{ATTRS})?)(?= +[ \t]*[^ \t\n])/ do |m|
             groups Text, Punctuation
             open_item(m[1], run: m[2][/\A[-* ]+/])
           end
@@ -520,15 +523,20 @@ module Rouge
 
         # A lone snippet use takes no attribute line, so the line above it is
         # a paragraph of its own (carve#6896).
-        rule %r/^#{MARGIN}(?:#{ATTRS})+[ \t]*(?=\n#{MARGIN}#{SNIPPET_BLOCK})/, Text
+        rule %r/^#{MARGIN}(?:#{ATTRS})+[ \t]*(?=\n#{MARGIN}#{SNIPPET_BLOCK})/ do
+          token Text
+          enter_block
+        end
 
         # A standalone attribute block, which may span lines indented past its
         # `{` (carve#5080). One that does not is a paragraph.
         rule %r/^(#{MARGIN})(#{ATTRS})(?=[ \t]*\n(?![ \t]*\n)[ \t]*\S)/ do
           groups Text, Name::Attribute
+          enter_block
         end
         rule %r/^#{MARGIN}#{ATTRS}(?=[ \t]*(?:\n[ \t]*\n|\z))/ do |m|
           token Text, m[0]
+          enter_block
         end
 
         # Any other line with content starts a paragraph.
@@ -564,6 +572,8 @@ module Rouge
       state :continued do
         rule(//) do
           pop!
+          next read_fence(**@open_fence) if @open_fence
+
           name = @open_text
           @open_text = nil
           lex_text(name) unless ("\n" + @current_stream.string).match?(/\A#{text_end(name)}/)
@@ -818,10 +828,10 @@ module Rouge
 
       # The rules know one line end. The original ones go back into the tokens,
       # which hold the line ends in order. A host may hand over a document in
-      # pieces, so text that ran up to the end of the last one may go on here.
+      # pieces, so text or a fence that ran up to the end of the last one may go on here.
       def stream_tokens(str)
         @row_end = @quote_line_start = @marked_line = nil
-        push :continued if @open_text && state?(:block)
+        push :continued if (@open_text || @open_fence) && state?(:block)
         return super unless str.include?("\r\n")
 
         ends = str.scan(/\r?\n/).each
@@ -842,7 +852,9 @@ module Rouge
         base = TEXTS.fetch(name).last
         length = @current_stream.exist?(text_end(name))
         text = length ? @current_stream.peek(length - 1) : @current_stream.rest
-        text = text[0...text.index(LABEL_END)] if %i[heading caption].include?(name) && text.match?(LABEL_END)
+        if %i[heading caption].include?(name) && (cut = text.index(@containers.any? ? ITEM_LABEL_END : LABEL_END))
+          text = text[0...cut]
+        end
         @current_stream.pos += text.bytesize
         lex_inline(text, base, name == :quoteline ? :quotecontent : :content)
         @open_text = @current_stream.match?(/\n?\z/) && !%i[quoteline defline].include?(name) ? name : nil
@@ -852,9 +864,7 @@ module Rouge
         ends = TEXTS.fetch(name).first
         return ends unless ends == :label
 
-        # A regex repeats at most 100,000 times.
-        indent = [@label_indent.to_i + 1, 100_000].min
-        /\n(?!#{'[ \t]*\^[ \t]|' if name == :caption}[ \t]{#{indent},}[^ \t\n])/
+        /\n(?=#{'(?![ \t]*\^[ \t])' if name == :caption}#{indent_up_to(@label_indent.to_i)}(?:[^ \t]|\z)|[ \t]*(?:\n|\z))/
       end
 
       def lex_inline(text, base, name = :content)
@@ -1110,16 +1120,22 @@ module Rouge
         start = line_start_byte
         if @containers.any? && @marked_line != start
           line = @current_stream.string.byteslice(start...upto)
-          close_items(column(line[/\A(?:#{QUOTE_PREFIX})?[ \t]*/]))
+          close_items(column(line[/\A(?:#{QUOTE_PREFIX})?[ \t]*/]), column(line[/\A[ \t]*/]))
         end
         quoted = state?(:quotestart)
         pop! if quoted || state?(:itemstart)
         quoted
       end
 
-      # An item owns the lines indented past its marker (C2-B-025).
-      def close_items(indent)
-        @containers.pop while @containers.any? && @containers.last >= indent
+      # An open item, description or footnote, and the blockquotes around it.
+      Item = Struct.new(:indent, :depth)
+
+      # An item owns the lines indented past its marker (C2-B-025), in the
+      # blockquote it stands in. A blockquote in it starts at +margin+.
+      def close_items(indent, margin = indent)
+        depth = quote_depth_on_line
+        ended = @containers.index { |item| item.depth > depth || item.indent >= (item.depth == depth ? indent : margin) }
+        @containers.pop(@containers.length - ended) if ended
       end
 
       # Open the item, description or footnote whose marker just matched behind
@@ -1127,9 +1143,10 @@ module Rouge
       def open_item(margin, text = :listitem, quoted = :quoteline, run: '-')
         start = line_start_byte
         at = opener_column(margin)
-        close_items(at) unless @marked_line == start
+        close_items(at, line_margin) unless @marked_line == start
         @marked_line = start
-        run.each_char.with_index { |char, index| @containers << at + index unless char == ' ' }
+        depth = quote_depth_on_line
+        run.each_char.with_index { |char, index| @containers << Item.new(at + index, depth) unless char == ' ' }
         return open_block(text, quoted) unless @current_stream.match?(/ *#{ITEM_BLOCK}/o)
 
         remember_host(:list)
@@ -1144,6 +1161,12 @@ module Rouge
 
         before = @current_stream.string.byteslice(line_start_byte...(@current_stream.pos - @current_stream.matched_size))
         column(before + margin)
+      end
+
+      # The column of the first character on the line.
+      def line_margin
+        start = line_start_byte
+        column(@current_stream.string.byteslice(start...@current_stream.pos)[/\A[ \t]*/])
       end
 
       # The column after +text+, where a tab reaches the next multiple of four.
@@ -1332,33 +1355,51 @@ module Rouge
       # Lex a fence whose opener line was just read. It ends at a line of nothing
       # but the run +closer+ at any indentation, or without one before a line that
       # its item does not own or that leaves its blockquote.
-      def lex_fence(closer, line_end_token, closer_tokens)
+      def lex_fence(closer, line_end_token, closer_tokens, &block)
         depth = quote_depth_on_line
         enter_block
-        return unless (line_end = @current_stream.scan(/\n/))
-
-        token line_end_token, line_end
         prefix = depth.positive? ? "(?:[ \\t]*>(?=[ \\t]|$)){#{depth}}[ \\t]?" : ''
-        owned = @containers.any? ? @containers.last - (depth.positive? ? @quote_column : 0) : -1
         ends = ["(#{prefix})([ \\t]*)(#{closer})([ \\t]*)$"]
-        ends.unshift("(?=#{prefix}#{indent_up_to(owned)}[^ \\t\\n])") unless owned.negative?
+        inner, outer = @containers.reverse.partition { |item| item.depth == depth }.map(&:first)
+        ends.unshift("(?=#{prefix}#{indent_up_to(inner.indent - (depth.positive? ? @quote_column : 0))}[^ \\t\\n])") if inner
+        ends.unshift("(?=#{indent_up_to(outer.indent)}[^ \\t\\n])") if outer
         ends.unshift("(?!#{prefix})") if depth.positive?
+        read_fence(ends: /^(?:#{ends.join('|')})/, prefix: prefix, tokens: [line_end_token, *closer_tokens], block: block)
+      end
 
-        length = @current_stream.exist?(/^(?:#{ends.join('|')})/)
+      # Read a fence from its first line end, or from the start of the next piece
+      # of a document, up to what +ends+ it.
+      def read_fence(ends:, prefix:, tokens:, block:, open: false)
+        @open_fence = { ends: ends, prefix: prefix, tokens: tokens, block: block, open: open }
+        unless open
+          unless (line_end = @current_stream.scan(/\n/))
+            @open_fence = nil unless @current_stream.eos?
+            return
+          end
+
+          token tokens.first, line_end
+          @open_fence[:open] = true
+        end
+        length = @current_stream.exist?(ends)
         body = length ? @current_stream.peek(length - @current_stream.matched_size) : @current_stream.rest
         closing = length && @current_stream[3] ? (1..4).map { |index| @current_stream[index] } : []
+        @open_fence = nil if length
         @current_stream.pos += body.bytesize + closing.sum(&:bytesize)
-        if depth.zero?
-          yield body
+        if prefix.empty?
+          block.call(body)
         else
-          weave(body.scan(/^#{prefix}/)) { yield body.gsub(/^#{prefix}/, '') }
+          weave(body.scan(/^#{prefix}/)) { block.call(body.gsub(/^#{prefix}/, '')) }
         end
-        closing.zip([Punctuation, *closer_tokens]) { |text, tok| token tok, text }
+        closing.zip([Punctuation, *tokens.drop(1)]) { |text, tok| token tok, text }
       end
 
       # A pattern for an indentation of at most +width+ columns.
       def indent_up_to(width)
+        return '(?!)' if width.negative?
+
         full, rest = width.divmod(4)
+        # A regex repeats at most 100,000 times.
+        full = [full, 100_000].min
         step = '(?: {4}| {0,3}\t)'
         return " {0,#{rest}}" if full.zero?
 
