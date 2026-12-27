@@ -96,7 +96,8 @@ RSpec.describe Rouge::Lexers::Carve do
       expect(scoped(source, 'Name.Function').last).to eq(last), source
       expect(lex(source).last).to eq(['Text', ' z']), source
     end
-    [':kbd[x ^[n](b] y) z', ':kbd[x :i[n](b] y) z', ':kbd[x [^n](b] y) z'].each do |source|
+    [':kbd[x ^[n](b] y) z', ':kbd[x :i[n](b] y) z', ':kbd[x [^n](b] y) z',
+     ':kbd[x \\![@u](b] y) z', ':kbd[x !![^n](b] y) z', ':kbd[x [a][@](b] y) z'].each do |source|
       expect(lex(source).last).to eq(['Text', ' y) z']), source
     end
     expect(lex("^[x {=y] z\nmore =} after").last).to eq ['Text', " z\nmore =} after"]

@@ -994,7 +994,8 @@ module Rouge
         pairs = {}
         open = []
         each_unhidden(text, BRACKETS) do |mark, at|
-          next open << [at, %w([ ![).include?(mark)] unless mark == ']'
+          # The key of a reference link has no destination either.
+          next open << [at, mark == '![' || (mark == '[' && (at.zero? || text.getbyte(at - 1) != 93))] unless mark == ']'
 
           start, link = open.pop
           pairs[start] = at if start
@@ -1010,7 +1011,7 @@ module Rouge
       BRACKETS = %r/
         \\. | `+ | (?<![^#{SPACE}])%%[^\n]* | #{ATTRS} | \{% | \{\#(?!\#\})
         | <(?:[a-zA-Z][\w+.-]*:[^<>\s]+|[^<>\s@]+@[^<>\s]+)>
-        | \[\^#{LABEL_TEXT}\] | (?<!!)\[\+?@[^\[\]\n]+\] | \{\^
+        | \[\^#{LABEL_TEXT}\] | \[\+?@[^\[\]\n]+\] | \{\^ | !{2,}
         | (?<mark>!\[ | \^\[ | (?:(?<!:)|(?<=\\:)):#{EXT_NAME}\[ | [\[\]])
       /mx.freeze
       PIPES = /\\.|`+|(?<mark>\|)/m.freeze
