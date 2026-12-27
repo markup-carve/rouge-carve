@@ -993,8 +993,8 @@ module Rouge
       def bracket_pairs(text)
         pairs = {}
         open = []
-        each_unhidden(text, BRACKETS) do |char, at|
-          next open << [at, link_label?(text, at)] if char == '['
+        each_unhidden(text, BRACKETS) do |mark, at|
+          next open << [at, %w([ ![).include?(mark)] unless mark == ']'
 
           start, link = open.pop
           pairs[start] = at if start
@@ -1003,22 +1003,20 @@ module Rouge
         pairs
       end
 
-      # Whether the bracket at +at+ may open a link label, which only a span does.
-      def link_label?(text, at)
-        !text.byteslice(at + 1, 2).b.match?(/\A(?:\^|\+?@)/) && !text.byteslice([at - 80, 0].max...at).b.match?(NOT_A_SPAN)
-      end
-      NOT_A_SPAN = /(?:(?<!\{)\^|:#{EXT_NAME})\z/n.freeze
-
       # An escape or a backtick run, either of which may hide what follows. A
       # bracket is also hidden by the constructs whose text is not inline content.
+      # The openers are those of the :inline rules, since only a link label or an
+      # image label has a destination.
       BRACKETS = %r/
         \\. | `+ | (?<![^#{SPACE}])%%[^\n]* | #{ATTRS} | \{% | \{\#(?!\#\})
-        | <(?:[a-zA-Z][\w+.-]*:[^<>\s]+|[^<>\s@]+@[^<>\s]+)> | [\[\]]
+        | <(?:[a-zA-Z][\w+.-]*:[^<>\s]+|[^<>\s@]+@[^<>\s]+)>
+        | \[\^#{LABEL_TEXT}\] | (?<!!)\[\+?@[^\[\]\n]+\] | \{\^
+        | (?<mark>!\[ | \^\[ | (?:(?<!:)|(?<=\\:)):#{EXT_NAME}\[ | [\[\]])
       /mx.freeze
-      PIPES = /\\.|`+|\|/m.freeze
+      PIPES = /\\.|`+|(?<mark>\|)/m.freeze
       HIDES = { '{%' => '%}', '{#' => '#}' }.freeze
 
-      # Yield each one-character match of +pattern+ outside escapes and code spans.
+      # Yield each +mark+ of +pattern+ and its last byte's position, outside escapes and code spans.
       # A destination follows where the block says so.
       def each_unhidden(text, pattern)
         runs = nil
@@ -1032,9 +1030,9 @@ module Rouge
           elsif (closing = HIDES[found])
             at = closer(closing, scanner.pos)
             scanner.pos = at + 2 if at
-          elsif found.length == 1
-            linked = yield(found, scanner.pos - 1)
-            scanner.skip(/\(#{LINK_TARGET}\)/o) if found == ']' && linked
+          elsif (mark = scanner[:mark])
+            linked = yield(mark, scanner.pos - 1)
+            scanner.skip(/\(#{LINK_TARGET}\)/o) if mark == ']' && linked
           end
         end
       end
