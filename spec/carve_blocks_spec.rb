@@ -89,12 +89,21 @@ RSpec.describe Rouge::Lexers::Carve do
     [["```\n", "# In\n```\n\n# Out\n"], ["> ```", "\n> # In\n> ```\n\n# Out\n"], ["- ```\n  a\n", "  # In\n# Out\n"],
      ["```\nabc", "```\n# In\n```\n\n# Out\n"], ["> ```\n> a", "b\n> # In\n> ```\n# Out\n"],
      ["%%%\nx\n  ", "%%%\n# Out\n"],
+     ["> %%%\n> ", "# In\n> %%%\n# Out\n"], ["%%%\n>", "%%%\n# In\n%%%\n# Out\n"], ["- %%%\n  a\n", " ", " # In\n# Out\n"],
+     ["> %%%\n> a", "> b\n> %%%\n# Out\n"], ["%%%\n%%", "%\n# Out\n"],
      ["%%%\nabc", "  ", "%%%\n# In\n%%%\n# Out\n"]].each do |first, *others|
       lexer = described_class.new
       tokens = lexer.lex(first).to_a + others.flat_map { |piece| lexer.continue_lex(piece).to_a }
       expect(tokens.map(&:last).join).to eq [first, *others].join
       expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last)).to eq ['Out']
     end
+  end
+
+  it 'reads a closer that began in the last piece' do
+    lexer = described_class.new
+    lexer.lex("%%%\n  ").to_a
+    expect(lexer.continue_lex("  %%%  \n").map { |token, value| [token.qualname, value] }.first(3))
+      .to eq [['Text', '  '], ['Comment.Preproc', '%%%'], ['Comment', '  ']]
   end
 
   it 'closes an item with its quote, at a quote outside it and at an attribute line' do
@@ -110,6 +119,8 @@ RSpec.describe Rouge::Lexers::Carve do
     lexer = described_class.new
     tokens = lexer.lex('- # H').to_a + lexer.continue_lex("    - more\n").to_a
     expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last)).to eq ['H', '    - more']
+    tokens = lexer.lex("# H\n  >").to_a + lexer.continue_lex("text\n").to_a
+    expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last).join).to eq 'H  >text'
     tokens = lexer.lex("- # H\n").to_a + lexer.continue_lex("\t- child\n").to_a
     expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last)).to eq ['H']
     expect(headings("\t# H\n\t more\n").join).to eq "H\t more"
