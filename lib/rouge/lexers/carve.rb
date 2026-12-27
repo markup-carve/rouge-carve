@@ -1052,12 +1052,15 @@ module Rouge
       def bracket_pairs(text)
         pairs = {}
         open = []
+        line = 0
         each_unhidden(text, BRACKETS) do |mark, at|
+          next line = at if mark == "\n"
           next open << [at, %w([ ![).include?(mark)] unless mark == ']'
 
           start, link = open.pop
           pairs[start] = at if start
-          link
+          # The label of a link stays on one line.
+          link && start >= line
         end
         pairs
       end
@@ -1067,13 +1070,13 @@ module Rouge
       # The openers are those of the :inline rules, since only a link label or an
       # image label has a destination.
       BRACKETS = %r/
-        \\. | `+ | (?<![^#{SPACE}])%%[^\n]* | #{ATTRS} | \{% | \{\#(?!\#\})
+        \\. | `+ | (?<![^#{SPACE}])%%[^\n]* | #{ATTRS} | \{% | \{>> | \{\#(?!\#\})
         | <(?:[a-zA-Z][\w+.-]*:[^<>\s]+|[^<>\s@]+@[^<>\s]+)>
         | \[\^#{LABEL_TEXT}\] | \[\+?@[^\[\]\n]+\] | \{\^ | !{2,}
-        | (?<mark>!\[ | \^\[ | (?:(?<!:)|(?<=\\:)):#{EXT_NAME}\[ | [\[\]])
+        | (?<mark>!\[ | \^\[ | (?:(?<!:)|(?<=\\:)):#{EXT_NAME}\[ | [\[\]\n])
       /mx.freeze
       PIPES = /\\.|`+|(?<mark>\|)/m.freeze
-      HIDES = { '{%' => '%}', '{#' => '#}' }.freeze
+      HIDES = { '{%' => '%}', '{>>' => '<<}', '{#' => '#}' }.freeze
 
       # Yield each +mark+ of +pattern+ and its last byte's position, outside escapes and code spans.
       # A destination or a reference key follows where the block says so.
@@ -1088,7 +1091,7 @@ module Rouge
             scanner.pos = at + found.length if at
           elsif (closing = HIDES[found])
             at = closer(closing, scanner.pos)
-            scanner.pos = at + 2 if at
+            scanner.pos = at + closing.length if at
           elsif (mark = scanner[:mark])
             linked = yield(mark, scanner.pos - 1)
             scanner.skip(/\(#{LINK_TARGET}\)|#{LABEL}/o) if mark == ']' && linked
