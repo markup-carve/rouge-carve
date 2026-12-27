@@ -86,7 +86,7 @@ module Rouge
       # State read from one document, which a new one must neither see nor retain.
       start do
         @bytes_source = @bytes = @separator_source = @separator_below = nil
-        @content = @row_end = nil
+        @content = @row_end = @open_text = nil
         @items = []
         @divs = []
         @marked_line = @attached = @captionable = @quote_end = @lazy = nil
@@ -103,6 +103,8 @@ module Rouge
       ATTR_KEYS = /\.[A-Za-z0-9_-]+|:(?:[A-Za-z0-9]{1,8}(?:-[A-Za-z0-9]{1,8})*)?|[A-Za-z_][A-Za-z0-9_-]*=(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'|[^\s"'{}|\\]+)|[A-Za-z][A-Za-z0-9_-]*/.freeze
       ATTR_PART = /(?:#{ATTR_KEYS}|\#[A-Za-z0-9_-]+)/.freeze
       ATTRS = /\{ *#{ATTR_PART}(?: +#{ATTR_PART})* *\}/.freeze
+      # An empty block attaches to a span or an extension only; elsewhere it is text.
+      EMPTY_ATTRS = /\{ *\}/.freeze
 
       TYPED_OPENER = /(---)( ?)([A-Za-z0-9]+)([ \t]*(?:\n|\z))/.freeze
       ATTRS_ONLY = /\A(?:#{ATTRS})+[ \t]*\z/.freeze
@@ -117,7 +119,7 @@ module Rouge
         inner = /`[^`\n]*`|[^\[\]\\\n]|\\./.source
         label = "(?:#{inner})*"
         3.times { label = "(?:#{inner}|\\[#{label}\\])*" }
-        /(#{label})(\])((?:#{ATTRS})*[ \t]*)$/
+        /(#{label})(\])((?:#{ATTRS}|#{EMPTY_ATTRS})*[ \t]*)$/
       end
 
       # The same block as a STANDALONE ATTRIBUTE LINE, which may span lines
@@ -194,6 +196,8 @@ module Rouge
       # A table row needs its closing pipe: `| not a table` is a paragraph. A
       # row attribute and a comment may follow it.
       ROW_END = /(?=(?:\\.|[^\\\n])*\|[ \t]*(?:#{ATTRS})?(?:[ \t]+%%[^|\n]*)?[ \t]*$)/.freeze
+      # A row up to its closing pipe; a pipe in the row attribute divides no cell.
+      ROW_CELLS = /\A(?:\\.|[^\\\n])*?\|(?=[ \t]*(?:#{ATTRS})?(?:[ \t]+%%[^|\n]*)?[ \t]*\z)/.freeze
       # An `=` marks a header cell only before one of these.
       HEADER_CELL = /\A\|=(?=[<>?~{ \t]|\z)/.freeze
       BRACED_CELL = /\A(\|=?)#{CELL_BRACE}/.freeze
@@ -462,8 +466,8 @@ module Rouge
             lex_row
             open_block
           end
-          rule %r/#{bol}(?=(#{MARGIN})\+[^\n]*\|[ \t]*$)/ do |m|
-            if @row_end == line_start_byte - 1
+          rule %r/#{bol}(?=(#{MARGIN})\+(?:\\.|[^\\\n])*\|[ \t]*$)/ do |m|
+            if @row_end == line_start_byte - 1 && @row_depth == quote_depth_on_line
               @current_stream.pos += m[1].bytesize
               token Text, m[1]
               lex_row
@@ -604,6 +608,15 @@ module Rouge
         rule %r/[^\n]+\n?/, Comment::Special
       end
 
+      state :continued do
+        rule(//) do
+          pop!
+          name = @open_text
+          @open_text = nil
+          lex_text(name) unless ("\n" + @current_stream.string).match?(/\A#{text_end(name)}/)
+        end
+      end
+
       state :typedopener do
         rule TYPED_OPENER do
           groups Punctuation, Text, Keyword::Type, Text
@@ -718,9 +731,9 @@ module Rouge
         # apply where the bare form would not - `my{_path_}name` is underline
         # inside a word. Sup and sub are braced-only in Carve: a bare `^x^` or
         # `,x,` is literal text. An opener without its closer is text.
-        rule(%r/\{\#/) { braced(Comment, '#}', text_size: 1) }
+        rule(%r/\{\#(?!\#\})/) { braced(Comment, '#}', text_size: 1) }
         rule(%r/\{>>/) { braced(Comment, '<<}', text_size: 1) }
-        rule(%r/\{%/) { braced(Comment, '%}', Comment::Preproc) }
+        rule(%r/\{%/) { braced(Comment, '%}', Comment::Preproc, least: 0) }
         BRACED.each do |char, tok|
           delimiter = Regexp.escape(char)
           rule(%r/\{#{delimiter}(?!#{delimiter}\})/) { braced(tok, "#{char}}") }
@@ -760,6 +773,9 @@ module Rouge
           groups Name::Entity, Name::Label
         end
         rule %r/#{LABEL}(?=#{ATTRS})/, Name::Entity
+        rule %r/(#{LABEL})(#{EMPTY_ATTRS})/ do
+          groups Name::Entity, Name::Attribute
+        end
 
         # A cross-reference to a heading id.
         rule %r/(<\/)(\#[\w-]+)(>)/ do
@@ -782,8 +798,11 @@ module Rouge
         rule %r/\]/ do
           next plain unless @content.closes.delete(@current_stream.pos - 1)
 
+          @content.limits.pop
           @content.tokens << [:body_end]
           token Punctuation
+          empty = @current_stream.scan(EMPTY_ATTRS)
+          token Name::Attribute, empty if empty
         end
 
         # A code callout marker, and a symbol shortcode - whose name may start
@@ -846,8 +865,11 @@ module Rouge
       end
 
       # The rules know one line end. The original ones go back into the tokens,
-      # which hold the line ends in order.
+      # which hold the line ends in order. A host may hand over a document in
+      # pieces, so text that ran up to the end of the last one may go on here.
       def stream_tokens(str)
+        @row_end = @marked_line = @attached = @captionable = @quote_end = @lazy = nil
+        push :continued if @open_text && state?(:block)
         return super unless str.include?("\r\n")
 
         ends = str.scan(/\r?\n/).each
@@ -859,23 +881,25 @@ module Rouge
       # A piece of inline content: its tokens so far, and per kind of closer the
       # byte positions in it, each found once so that a run of unclosed openers
       # stays linear. A plain character's token is only known when the emphasis
-      # around it is, so it is kept as :plain and a bare delimiter as :mark.
-      Content = Struct.new(:tokens, :closers, :runs, :pairs, :closes)
+      # around it is, so it is kept as :plain and a bare delimiter as :mark. The last
+      # limit is where the innermost open body ends.
+      Content = Struct.new(:tokens, :closers, :runs, :pairs, :closes, :limits)
 
       # Lex the text of the block +name+, from here to where that text ends.
       def lex_text(name)
-        ends, base = TEXTS.fetch(name)
+        @open_text = nil
+        base = TEXTS.fetch(name).last
         if base == Text && (image = @current_stream.check(CAPTIONED_LINE))
           @current_stream.pos += image.bytesize
           @captionable = @current_stream.pos
           return lex_inline(image, base)
         end
-        ends = /\n(?![ \t]{#{@label_indent.to_i + 1},}[^ \t\n])/ if ends == :label
-        length = @current_stream.exist?(ends)
+        length = @current_stream.exist?(text_end(name))
         text = length ? @current_stream.peek(length - 1) : @current_stream.rest
         text = text[0...text.index(LABEL_END)] if %i[heading caption].include?(name) && text.match?(LABEL_END)
         @current_stream.pos += text.bytesize
         lex_inline(text, base, name == :quoteline ? :quotecontent : :content)
+        @open_text = name if @current_stream.match?(/\n?\z/) && !%i[quoteline defline].include?(name)
         return unless name == :quoteline || name == :lazy
 
         @lazy = @current_stream.pos if text.match?(/\S/)
@@ -883,12 +907,21 @@ module Rouge
         @captionable = @current_stream.pos if text.match?(/\A#{IMAGE_LINE}/o)
       end
 
+      def text_end(name)
+        ends = TEXTS.fetch(name).first
+        return ends unless ends == :label
+
+        # A regex repeats at most 100,000 times.
+        indent = [@label_indent.to_i + 1, 100_000].min
+        /\n(?![ \t]{#{indent},}[^ \t\n])/
+      end
+
       def lex_inline(text, base, name = :content)
         return token(base, text) if text.match?(PLAIN_LINE)
 
         outer = [@current_stream, @output_stream, @content]
         tokens = []
-        @content = Content.new(tokens, {}, nil, nil, {})
+        @content = Content.new(tokens, {}, nil, nil, {}, [])
         @output_stream = proc { |tok, val| tokens << [tok, val] }
         @current_stream = StringScanner.new(text, fixed_anchor: true)
         depth = stack.length
@@ -972,9 +1005,11 @@ module Rouge
       end
 
       # A braced construct whose opener was just matched, or the first +text_size+
-      # characters of the opener as text.
-      def braced(tok, closing, mark_token = Punctuation, text_size: 2)
-        if (at = closer(closing, @current_stream.pos + 1))
+      # characters of the opener as text. It holds +least+ characters or more and
+      # ends inside the body it opened in.
+      def braced(tok, closing, mark_token = Punctuation, text_size: 2, least: 1)
+        at = closer(closing, @current_stream.pos + least)
+        if at && at < (@content.limits.last || Float::INFINITY)
           token mark_token
           take(tok, at)
           take(mark_token, at + closing.length)
@@ -1001,7 +1036,8 @@ module Rouge
       end
 
       # Whether the `[` just matched has its own `]` in the content (C2-I-006). An
-      # escaped bracket or one in a code span does not count.
+      # escaped bracket or one in a code span, a comment, an attribute block, an
+      # autolink or a link destination does not count.
       def body_closes?
         pairs = @content.pairs ||= bracket_pairs(@current_stream.string)
         !(@body_end = pairs[@current_stream.pos - 1]).nil?
@@ -1009,6 +1045,7 @@ module Rouge
 
       def open_body(tok)
         @content.closes[@body_end] = true
+        @content.limits << @body_end
         @content.tokens << [:body, tok]
       end
 
@@ -1016,27 +1053,38 @@ module Rouge
         pairs = {}
         open = []
         each_unhidden(text, BRACKETS) do |char, at|
-          char == '[' ? open << at : (pairs[open.pop] = at if open.any?)
+          next open << at if char == '['
+
+          pairs[open.pop] = at if open.any?
         end
         pairs
       end
 
-      # An escape or a backtick run, either of which may hide what follows.
-      BRACKETS = /\\.|`+|[\[\]]/m.freeze
+      # An escape or a backtick run, either of which may hide what follows. A
+      # bracket is also hidden by the constructs whose text is not inline content.
+      BRACKETS = %r/
+        \\. | `+ | (?<![^#{SPACE}])%%[^\n]* | #{ATTRS} | \{% | \{\#(?!\#\})
+        | <(?:[a-zA-Z][\w+.-]*:[^<>\s]+|[^<>\s@]+@[^<>\s]+)> | [\[\]]
+      /mx.freeze
       PIPES = /\\.|`+|\|/m.freeze
+      HIDES = { '{%' => '%}', '{#' => '#}' }.freeze
 
       # Yield each one-character match of +pattern+ outside escapes and code spans.
       def each_unhidden(text, pattern)
         runs = nil
-        scanner = StringScanner.new(text)
+        scanner = StringScanner.new(text, fixed_anchor: true)
         while scanner.scan_until(pattern)
           found = scanner.matched
           if found.start_with?('`')
             runs ||= backtick_runs(text)
             at = runs[found.length]&.bsearch { |hit| hit >= scanner.pos }
             scanner.pos = at + found.length if at
+          elsif (closing = HIDES[found])
+            at = closer(closing, scanner.pos)
+            scanner.pos = at + 2 if at
           elsif found.length == 1
             yield found, scanner.pos - 1
+            scanner.skip(/\(#{LINK_TARGET}\)/o) if found == ']'
           end
         end
       end
@@ -1053,11 +1101,13 @@ module Rouge
       # cut apart before their content is read (C2-B-223), so nothing in a cell
       # reaches into the next one.
       def lex_row
+        @row_depth = quote_depth_on_line
         row = @current_stream.scan(/[^\n]*/)
         @captionable = @row_end = @current_stream.pos
         continued = row.start_with?('+')
         pipes = continued ? [0] : []
-        each_unhidden(row, PIPES) { |_, at| pipes << at }
+        cells = row[ROW_CELLS] || row
+        each_unhidden(cells, PIPES) { |_, at| pipes << at }
         pipes.each_cons(2) do |from, to|
           cell = row.byteslice(from...to)
           if !continued && (m = cell.match(BRACED_CELL))
