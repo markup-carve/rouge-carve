@@ -266,7 +266,7 @@ module Rouge
       INCLUDE_PATH = /"(?:[^"\\\n]|\\[^\n])+"|“[^”\n]+”|[^ \t\#@}"“\n]+/.freeze
       INCLUDE = /\{\{ +(?:#{INCLUDE_PATH})(?: *#{INCLUDE_OPTION})*(?: *\#[A-Za-z0-9_][A-Za-z0-9_-]*(?: *#{INCLUDE_OPTION})*)? +\}\}/.freeze
       # One with a `code` option, which takes a caption.
-      CODE_INCLUDE = /\{\{ +(?:#{INCLUDE_PATH})(?: *(?:#{INCLUDE_OPTION}|\#[A-Za-z0-9_][A-Za-z0-9_-]*))*? *@code(?::(?:[-\w+\#.\/]+|"[-\w+\#.\/]+"|'[-\w+\#.\/]+'))?(?=[ @\#])/.freeze
+      CODE_INCLUDE = /\{\{ +(?:#{INCLUDE_PATH})(?: *(?:#{INCLUDE_OPTION}|\#[A-Za-z0-9_][A-Za-z0-9_-]*))*? *@code(?::(?:[-\w+\#.\/]+|"(?:[-\w+\#.\/]|\\[+\#.\/_-])+"|'(?:[-\w+\#.\/]|\\[+\#.\/_-])+'))?(?=[ @\#])/.freeze
       # Either one alone on its line, which is a block of its own.
       DIRECTIVE_LINE = /(?:#{SNIPPET_USE}|#{INCLUDE})[ \t]*$/.freeze
 
@@ -910,10 +910,13 @@ module Rouge
 
       # A host may reuse its buffer, so nothing is read from the last piece later.
       def keep_last_line(str)
+        return @piece_length = 0 if str.empty?
+
         @piece_length = str.bytesize - str.scan("\r\n").length
         finish = str.end_with?("\n") ? str.length - 1 : str.length
         start = finish.zero? ? nil : str.rindex("\n", finish - 1)
-        @last_line = str[((start || -1) + 1)...finish].delete("\r")
+        begun = @line_so_far == :content ? 'x' : @line_so_far unless start
+        @last_line = "#{begun}#{str[((start || -1) + 1)...finish].delete("\r")}"
       end
 
       # A piece of inline content: its tokens so far, and per kind of closer the
@@ -956,7 +959,7 @@ module Rouge
 
       # Whether the caption below +image+ stands in the same item.
       def owns_caption?(image)
-        return true if @items.empty? || @items.last.depth.positive? || @attached == line_start_byte
+        return true if @items.empty? || @items.last.depth.positive? || (@attached == line_start_byte && @marked_line != @attached)
 
         start = @current_stream.pos
         @current_stream.pos += image.bytesize + 1
@@ -1239,7 +1242,7 @@ module Rouge
       # An open item, description or footnote in +depth+ blockquotes, and an open
       # div. A div holds the items above index +items+; none below +floor+ closes
       # in it, since a div attached by a `+` is not indented.
-      Item = Struct.new(:indent, :depth, :kind, :attached)
+      Item = Struct.new(:indent, :depth, :kind, :attached, :content)
       Div = Struct.new(:kind, :items, :floor, :width)
 
       # An item owns the lines indented past its marker (C2-B-025), in the
@@ -1309,7 +1312,9 @@ module Rouge
         close_items(at, line_margin) unless @marked_line == start
         @marked_line = start
         depth = quote_depth_on_line
-        run.each_char.with_index { |char, index| @items << Item.new(at + index, depth, kind, @attached == start) unless char == ' ' }
+        run.each_char.with_index { |char, index| @items << Item.new(at + index, depth, kind, @attached == start, at + index + 2) unless char == ' ' }
+        line = @current_stream.string.byteslice(start...@current_stream.pos)
+        @items.last.content = column(line + @current_stream.check(/ */))
         return if kind == :item && !state?(:quotestart) && attach_first(bullet)
         return open_block(text, quoted) unless @current_stream.match?(/ *#{ITEM_BLOCK}/o)
 
@@ -1553,10 +1558,10 @@ module Rouge
         ends = ["(#{prefix})([ \\t]*)(#{closer})([ \\t]*)$"]
         # A lone `+` and the line below it stay in a fence at the content column
         # of its item (C2-B-256).
-        lone_plus = '(?!\\+[ \\t]*$)(?<!^\\+\\n|^\\+[ \\t]\\n)'
+        lone_plus = '(?!(?<=[^\\n]\\n)\\+[ \\t]*$)(?<![^\\n]\\n\\+\\n|[^\\n]\\n\\+[ \\t]\\n)'
         owners = @attached == line_start ? [] : @items.drop(floor)
         inner, outer = owners.reverse.partition { |item| item.depth == depth }.map(&:first)
-        ends.unshift("(?=#{prefix}#{indent_up_to(inner.indent - (depth.positive? ? @quote_column : 0))}[^ \\t\\n])#{lone_plus if depth.zero? && inner.kind == :item && (marked || opener >= inner.indent + 2)}") if inner
+        ends.unshift("(?=#{prefix}#{indent_up_to(inner.indent - (depth.positive? ? @quote_column : 0))}[^ \\t\\n])#{lone_plus if depth.zero? && inner.kind == :item && (marked || opener >= inner.content)}") if inner
         ends.unshift("(?=#{indent_up_to(outer.indent)}[^ \\t\\n])") if outer
         ends.unshift("(?!#{prefix})") if depth.positive?
         read_fence(ends: /^(?:#{ends.join('|')})/, prefix: prefix, tokens: [line_end_token, *closer_tokens], depth: depth, block: block)
