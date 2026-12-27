@@ -88,4 +88,46 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(scoped("A [^a\\]b].\n\n[^a\\]b]: Note.\n", 'Name.Label')).to eq ['a\\]b', 'a\\]b']
     expect(scoped("[a\\]b]: /u\n", 'Name.Tag')).to eq ['/u']
   end
+
+  it 'skips brackets in comments, attributes and destinations, and ends open forms with their label' do
+    { ':kbd[x {% b] c %} y] z' => ' y', ':kbd[x {# b] c #} y] z' => ' y', ':kbd[x [a](b]c) y] z' => ' y',
+      ':kbd[x <a:b]c> y] z' => ' y', ':kbd[x [a]{t="]"} y] z' => ' y' }.each do |source, last|
+      expect(scoped(source, 'Name.Function').last).to eq(last), source
+      expect(lex(source).last).to eq(['Text', ' z']), source
+    end
+    expect(lex("^[x {=y] z\nmore =} after").last).to eq ['Text', " z\nmore =} after"]
+  end
+
+  it 'takes an empty attribute block on a span or an extension only, and an empty comment' do
+    expect(lex('[a]{} b')).to eq [['Name.Entity', '[a]'], ['Name.Attribute', '{}'], ['Text', ' b']]
+    expect(scoped("::embed[a]{}\n# Next\n", 'Generic.Heading')).to eq ['Next']
+    expect(lex('a {} b')).to eq [['Text', 'a {} b']]
+    expect(scoped('a {%%} *b* {% c %} end', 'Generic.Strong')).to eq ['b']
+    expect(scoped('a {##} b {# c #} end', 'Comment')).to eq [' c ']
+  end
+
+  it 'continues a row in its own blockquote only, and leaves pipes in a row attribute alone' do
+    ["> | a |\n+ b |\n", "| a |\n> + b |\n", "| a |\n+ x \\|\n+ y |\n"].each do |source|
+      expect(scoped(source, 'Operator')).to be_empty, source
+    end
+    expect(scoped("> | a |\n> + b |\n", 'Operator')).to eq ['+']
+    expect(scoped("| a | {title=\"x|y\"}\n", 'Name.Attribute')).to eq ['{title="x|y"}']
+  end
+
+  it 'goes on with a paragraph handed over in pieces' do
+    lexer = described_class.new
+    tokens = ["intro\n", "- lazy\n", "\n", "- item\n"].flat_map.with_index do |line, index|
+      (index.zero? ? lexer.lex(line) : lexer.continue_lex(line)).to_a
+    end
+    expect(tokens.map { |token, value| [token.qualname, value] })
+      .to eq [['Text', "intro\n"], ['Text', "- lazy\n"], ['Text', "\n"], %w[Punctuation -], ['Text', " item\n"]]
+  end
+
+  it 'reads a heading behind any indentation' do
+    expect(scoped("#{' ' * 100_001}# x\n", 'Generic.Heading')).to eq ['x']
+  end
+
+  it 'ends an open form at a blank line of a CRLF file' do
+    expect(lex("a *one\r\n\r\ntwo* `x\r\n\r\ny` end")).to eq [['Text', "a *one\r\n\r\ntwo* `x\r\n\r\ny` end"]]
+  end
 end
