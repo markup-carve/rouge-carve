@@ -88,10 +88,12 @@ RSpec.describe Rouge::Lexers::Carve do
   it 'keeps a fence open over the pieces of a document' do
     [["```\n", "# In\n```\n\n# Out\n"], ["> ```", "\n> # In\n> ```\n\n# Out\n"], ["- ```\n  a\n", "  # In\n# Out\n"],
      ["```\nabc", "```\n# In\n```\n\n# Out\n"], ["> ```\n> a", "b\n> # In\n> ```\n# Out\n"],
-     ["%%%\nx\n  ", "%%%\n# Out\n"]].each do |first, second|
+     ["%%%\nx\n  ", "%%%\n# Out\n"],
+     ["> %%%\n> ", "# In\n> %%%\n# Out\n"], ["%%%\n>", "%%%\n# In\n%%%\n# Out\n"], ["- %%%\n  a\n", " ", " # In\n# Out\n"],
+     ["%%%\nabc", "  ", "%%%\n# In\n%%%\n# Out\n"]].each do |first, *others|
       lexer = described_class.new
-      tokens = lexer.lex(first).to_a + lexer.continue_lex(second).to_a
-      expect(tokens.map(&:last).join).to eq first + second
+      tokens = lexer.lex(first).to_a + others.flat_map { |piece| lexer.continue_lex(piece).to_a }
+      expect(tokens.map(&:last).join).to eq [first, *others].join
       expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last)).to eq ['Out']
     end
   end

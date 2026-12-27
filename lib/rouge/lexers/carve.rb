@@ -578,7 +578,7 @@ module Rouge
           @open_text = nil
           text = "\n" + @current_stream.string
           ended = text.match?(/\A#{text_end(name)}/) || (label_end(name) && text.match?(/\A#{label_end(name)}/))
-          lex_text(name) if @within_line || !ended
+          lex_text(name) if @line_so_far.match?(/[^ \t]/) || !ended
         end
       end
 
@@ -833,9 +833,10 @@ module Rouge
       # pieces, so text or a fence that ran up to the end of the last one may go on here.
       def stream_tokens(str)
         @row_end = @quote_line_start = @marked_line = nil
-        # Whether the last piece ended behind content of an unfinished line.
-        @within_line = @unfinished
-        @unfinished = str.match?(/[^ \t>\r\n][^\n]*\z/)
+        # What the last pieces hold of an unfinished line.
+        @line_so_far = @unfinished || ''
+        cut = str.rindex("\n")
+        @unfinished = cut ? str[(cut + 1)..-1] : @line_so_far + str
         push :continued if (@open_text || @open_fence) && state?(:block)
         return super unless str.include?("\r\n")
 
@@ -1392,7 +1393,7 @@ module Rouge
           token tokens.first, line_end
           @open_fence[:open] = true
         end
-        block.call(@current_stream.scan(/[^\n]*\n?/)) if open && @within_line
+        return if open && !@line_so_far.empty? && resume_fence_line
         return if @current_stream.eos?
 
         length = @current_stream.exist?(ends)
@@ -1406,6 +1407,20 @@ module Rouge
           weave(body.scan(/^#{prefix}/)) { block.call(body.gsub(/^#{prefix}/, '')) }
         end
         closing.zip([Punctuation, *tokens.drop(1)]) { |text, tok| token tok, text }
+      end
+
+      # Read the rest of a line that began in the last piece, and tell whether the
+      # fence ends with it.
+      def resume_fence_line
+        line = @current_stream.check(/[^\n]*/)
+        ending = (@line_so_far + line).match(@open_fence[:ends])
+        unless ending
+          @open_fence[:block].call(@current_stream.scan(/[^\n]*\n?/))
+          return false
+        end
+        token @open_fence[:tokens][2], @current_stream.scan(/[^\n]*/) if ending[3]
+        @open_fence = nil
+        true
       end
 
       # A pattern for an indentation of at most +width+ columns.
