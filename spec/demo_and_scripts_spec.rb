@@ -28,9 +28,10 @@ RSpec.describe 'The demo and the scripts' do
 
   it 'lexes the standard input of the command-line cases that read Carve' do
     cases = [
-      { id: 'a', args: %w[render --to plain], stdin: "a\n" },
-      { id: 'b', args: %w[import --from html], stdin: '<p>b</p>' },
+      { id: 'a', args: %w[render -], stdin: "a\n" },
+      { id: 'b', args: %w[import --from html -], stdin: '<p>b</p>' },
       { id: 'c', args: %w[fmt --from-ast], stdin: '{}' },
+      { id: 'f', args: %w[fix --upgrade], stdin: "a_b_\n" },
       { id: 'd', args: %w[render x.crv], stdin: nil },
       { id: 'e', input: "e\n" }
     ]

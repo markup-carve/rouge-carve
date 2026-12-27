@@ -8,8 +8,8 @@ require 'json'
 module CorpusSources
   CONFORMANCE = %w[examples.json extensions.json].freeze
 
-  # Commands, and a flag, that read another format than Carve 0.2.
-  OTHER_FORMATS = %w[import migrate-ast upgrade --from-ast].freeze
+  # Commands and flags that read another format than Carve 0.2.
+  OTHER_FORMATS = %w[import migrate-ast upgrade --upgrade --from-ast].freeze
 
   # One clause case file per lead clause; specifications up to 0.2.3 hold one clause-cases.json.
   def self.conformance_files(dir)
@@ -19,8 +19,7 @@ module CorpusSources
 
   # Whether a command-line case reads Carve from its standard input.
   def self.carve_stdin?(entry)
-    words = entry.values_at('command', 'args', 'argv').flatten.grep(String).flat_map(&:split)
-    entry['stdin'].is_a?(String) && (words & OTHER_FORMATS).empty?
+    entry['stdin'].is_a?(String) && (Array(entry['args']) & OTHER_FORMATS).empty?
   end
 
   def self.each(root)
