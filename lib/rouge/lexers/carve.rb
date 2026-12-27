@@ -182,7 +182,7 @@ module Rouge
 
       # What may open a block of its own behind the marker of an item. The openers
       # decide; anything else is known to be the item's text without trying them.
-      ITEM_BLOCK = /(?=[\#=>|`:%{.\d-]|\*[ *]|[A-Za-z]+[.)])/.freeze
+      ITEM_BLOCK = /(?=[\#=>|`:%{.\d-]|\*[ *{]|[A-Za-z]+[.)])/.freeze
 
       # A cell's alignment symbols: horizontal, then an optional vertical one.
       CELL_ALIGN = '(?:[<>~][\\^~v]?|\\?[\\^~v])'
@@ -212,7 +212,7 @@ module Rouge
       # A heading may run on over indented lines, up to such a block.
       LABEL_END = /\n(?=#{MARGIN}(?:#{INTERRUPT}))/.freeze
       # The same in an item, where a list may interrupt it.
-      ITEM_LABEL_END = /\n(?=#{MARGIN}(?:#{INTERRUPT}|#{LIST_MARKER}))/.freeze
+      ITEM_LABEL_END = /\n(?=#{MARGIN}(?:#{INTERRUPT}|(?:[-*]|#{ORDERED}|\.)(?:#{ATTRS})? +[ \t]*[^ \t\n]))/.freeze
 
       # The text of each block: the match that ends it, whose first character is
       # the line end, and the token of its plain characters. A paragraph ends at a
@@ -576,7 +576,8 @@ module Rouge
 
           name = @open_text
           @open_text = nil
-          lex_text(name) unless ("\n" + @current_stream.string).match?(/\A#{text_end(name)}/)
+          text = "\n" + @current_stream.string
+          lex_text(name) unless text.match?(/\A#{text_end(name)}/) || (label_end(name) && text.match?(/\A#{label_end(name)}/))
         end
       end
 
@@ -852,12 +853,19 @@ module Rouge
         base = TEXTS.fetch(name).last
         length = @current_stream.exist?(text_end(name))
         text = length ? @current_stream.peek(length - 1) : @current_stream.rest
-        if %i[heading caption].include?(name) && (cut = text.index(@containers.any? ? ITEM_LABEL_END : LABEL_END))
+        if label_end(name) && (cut = text.index(label_end(name)))
           text = text[0...cut]
         end
         @current_stream.pos += text.bytesize
         lex_inline(text, base, name == :quoteline ? :quotecontent : :content)
         @open_text = @current_stream.match?(/\n?\z/) && !%i[quoteline defline].include?(name) ? name : nil
+      end
+
+      # What interrupts the text of a heading or a caption.
+      def label_end(name)
+        return unless %i[heading caption].include?(name)
+
+        @containers.any? ? ITEM_LABEL_END : LABEL_END
       end
 
       def text_end(name)
@@ -1369,7 +1377,7 @@ module Rouge
 
       # Read a fence from its first line end, or from the start of the next piece
       # of a document, up to what +ends+ it.
-      def read_fence(ends:, prefix:, tokens:, block:, open: false)
+      def read_fence(ends:, prefix:, tokens:, block:, open: false, within_line: false)
         @open_fence = { ends: ends, prefix: prefix, tokens: tokens, block: block, open: open }
         unless open
           unless (line_end = @current_stream.scan(/\n/))
@@ -1380,6 +1388,11 @@ module Rouge
           token tokens.first, line_end
           @open_fence[:open] = true
         end
+        # The last piece may have ended within a line.
+        block.call(@current_stream.scan(/[^\n]*\n?/)) if within_line
+        @open_fence[:within_line] = @current_stream.string[-1] != "\n"
+        return if @current_stream.eos?
+
         length = @current_stream.exist?(ends)
         body = length ? @current_stream.peek(length - @current_stream.matched_size) : @current_stream.rest
         closing = length && @current_stream[3] ? (1..4).map { |index| @current_stream[index] } : []
