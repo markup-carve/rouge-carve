@@ -97,6 +97,7 @@ module Rouge
         @piece_length = @text_above = @line_open = nil
         @items = []
         @divs = []
+        @patterns = {}
         @marked_line = @attached = @captionable = @quote_end = @lazy = nil
         @term_stream = @def_stream = nil
         @term_pos = @def_pos = @quote_line_start = nil
@@ -247,7 +248,6 @@ module Rouge
         lazy: [/\n(?=[ \t]*(?:\n|\z)|#{MARGIN}(?:#{INTERRUPT}|\^ +[^ \t\n])|\+#{ATTACHES})/, Text],
         listitem: [/\n(?=[ \t]*(?:\n|\z)|#{MARGIN}(?:#{INTERRUPT}|#{LIST_MARKER}|:[ \t])|\+#{ATTACHES})/, Text],
         description: [/\n(?=[ \t]*(?:\n|\z)|#{MARGIN}(?:#{INTERRUPT}|#{LIST_MARKER}|:[ \t]))/, Text],
-        dlterm: [/\n(?=[ \t]*(?:\n|\z)|#{MARGIN}(?:::? [^\n]|#{INTERRUPT}))/, Generic::Heading],
         heading: [:label, Generic::Heading], caption: [:label, Generic::Subheading],
         quoteline: [/\n/, Generic::Emph], defline: [/\n/, Text]
       }.freeze
@@ -425,12 +425,15 @@ module Rouge
             open_block
           end
 
-          # A definition-list term (`::`) and its definition (`:`). A term
-          # may wrap onto lazy lines, and a definition's text is an item's.
-          rule %r/#{bol}(#{MARGIN})(::)( +)(?=[ \t]*[^ \t\n])/ do
+          # A definition-list term (`::`) and its definition (`:`). A term goes
+          # on over indented lines as a heading does (C2-B-069), and a
+          # definition's text is an item's.
+          rule %r/#{bol}(#{MARGIN})(::)( +)(?=[ \t]*[^ \t\n])/ do |m|
+            @label_indent = opener_column(m[1])
             groups Text, Punctuation, Text
             remember_host(:term)
-            open_block :dlterm, :heading
+            open_block :heading
+            @term_pos = @current_stream.pos
           end
           # A blockquote marker must be followed by a space or end the line;
           # `>foo` and `>> x` are paragraphs, and `> > x` nests. What follows
@@ -945,7 +948,8 @@ module Rouge
         end
         length = @current_stream.exist?(text_end(name))
         text = length ? @current_stream.peek(length - 1) : @current_stream.rest
-        if label_end(name) && (cut = text.index(label_end(name)))
+        inner_end = label_end(name) || term_end
+        if inner_end && (cut = text.index(inner_end))
           text = text[0...cut]
         end
         @current_stream.pos += text.bytesize
@@ -956,6 +960,16 @@ module Rouge
         @lazy = @current_stream.pos if text.match?(/\S/)
         @quote_end = [@current_stream.pos, 1, 0] if name == :lazy
         @captionable = @current_stream.pos if text.match?(/\A#{IMAGE_LINE}/o)
+      end
+
+      # The next term of the open definition list, at the column of its
+      # descriptions. It ends the text above it.
+      def term_end
+        item = @items.reverse_each.find { |open| open.kind == :description }
+        return unless item
+
+        width = item.indent
+        @patterns[[:term, width]] ||= /\n(?=#{indent_up_to(width)}::[ \t]+[^ \t\n])(?!#{indent_up_to(width - 1)}::)/
       end
 
       # What interrupts the text of a heading or a caption.
@@ -1409,13 +1423,12 @@ module Rouge
         lines.pop
         if depth.positive?
           prefix = '> ' * depth
-          return false unless lines.all? { |line| line.empty? || line.start_with?(prefix) }
+          return false unless lines.all? { |line| line.empty? || "#{line} ".start_with?(prefix) }
 
-          lines.map! { |line| line.empty? ? line : line[prefix.length..] }
+          lines.map! { |line| line[prefix.length..] || '' }
         end
-        # A term is one line (carve#4894): only a blank may stand between it
-        # and its `: ` line.
-        lines.size <= 1 && lines.all? { |line| line.match?(/\A[ \t]*\z/) }
+        # Only blank and comment lines may stand between a term and its `: ` line.
+        lines.all? { |line| line.match?(/\A[ \t]*(?:%%(?!%)|\z)/) }
       end
 
       # A `:` left of the `::` column of every open term above it ends the

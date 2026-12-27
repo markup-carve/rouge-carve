@@ -246,4 +246,35 @@ RSpec.describe Rouge::Lexers::Carve do
     lexer.lex(">\n").to_a
     expect(lexer.continue_lex("+\n# H\n").map { |token, _| token.qualname }).not_to include 'Operator'
   end
+
+  it 'ends a term at an unindented line (C2-B-069, C2-B-234)' do
+    expect(headings(":: t\ntext\n")).to eq ['t']
+    expect(headings(":: t\n# H\n")).to eq %w[t H]
+    expect(scoped(":: t\n- a\n\n> b\n", 'Punctuation')).to eq %w[:: - >]
+    expect(scoped(":: t\n1. a\n", 'Literal.Number.Integer')).to eq ['1.']
+    expect(headings(":: t\n  - a\n  : b\n").join).to eq 't  - a  : b'
+    expect(scoped(":: *t\n  a*\n", 'Generic.Strong')).to eq ['t', '  a']
+    expect(scoped("- :: t\n    - a\n", 'Punctuation')).to eq %w[- :: -]
+  end
+
+  it 'reads the description below a wrapped term, blank lines and comments' do
+    [
+      ":: t\n  a\n: d\n", ":: t\n  a\n\n\n: d\n", ":: t\n%% c\n: d\n", ":: t\n\n%% c\n: d\n", "- :: t\n    a\n  : d\n",
+      "> :: t\n>\n> : d\n"
+    ].each do |source|
+      expect(scoped(source, 'Punctuation')).to include(':'), source
+    end
+    [":: t\na\n: d\n", ":: t\n%%%\na\n%%%\n: d\n", ":: t\n  : d\n"].each do |source|
+      expect(scoped(source, 'Punctuation')).not_to include(':'), source
+    end
+  end
+
+  it 'reads the next term below a description' do
+    [":: t\n: a\n:: b\n", ":: t\n: a\n  c\n:: b\n", ":: t\n: - a\n:: b\n", "- :: t\n  : a\n  :: b\n"].each do |source|
+      expect(headings(source)).to eq(%w[t b]), source
+    end
+    [":: t\n: a\n  :: b\n", "- :: t\n  : a\n:: b\n", ":: t\n: a\n\npara\n:: b\n"].each do |source|
+      expect(headings(source)).to eq(['t']), source
+    end
+  end
 end
