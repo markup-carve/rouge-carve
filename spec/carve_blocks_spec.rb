@@ -1,0 +1,249 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+
+# Where blocks start and end, and which container owns them.
+RSpec.describe Rouge::Lexers::Carve do
+  def lex(source)
+    tokens = described_class.new.lex(source).map { |token, value| [token.qualname, value] }
+    expect(tokens.map(&:last).join).to eq source
+    tokens
+  end
+
+  def scoped(source, name)
+    lex(source).select { |token, _| token == name }.map(&:last)
+  end
+
+  def headings(source)
+    scoped(source, 'Generic.Heading')
+  end
+
+  it 'reads CRLF line ends as line ends and keeps them' do
+    [
+      "```\nplain\n```\n\n# Next\n", "One\n\n# Next\n", "| a |\n| b |\n", "- a\n- b\n",
+      "```ruby\nx = 1\n```\n\n# Next\n", "> ```\n> x\n> ```\n", "*a\n\nb*\n", "a \\\nb\n"
+    ].each do |source|
+      crlf = source.gsub("\n", "\r\n")
+      expect(lex(crlf)).to eq(lex(source).map { |name, value| [name, value.gsub("\n", "\r\n")] }), source
+    end
+    expect(lex("One\r\n\n# Next\r\n").last(2)).to eq [['Generic.Heading', 'Next'], ['Text', "\r\n"]]
+  end
+
+  it 'closes a fence at any indentation' do
+    ["```\nx\n  ```\n\n# After\n", "  ```\n  x\n```\n\n# After\n", "> ```\n> x\n>    ```\n>\n> # After\n"].each do |source|
+      expect(headings(source)).to eq(['After']), source
+    end
+    expect(headings("````\nx\n  ```\n\n# After\n")).to be_empty
+  end
+
+  it 'ends a fence with the item that owns it' do
+    expect(headings("- a\n\n  ```\n  x\n\n# After\n")).to eq ['After']
+    expect(headings("- ```\n  x\n# After\n")).to eq ['After']
+    expect(headings("- a\n\n  b\n\n  ```\n  x\n# After\n")).to eq ['After']
+    expect(headings("- ```\n  x\n```\n\n# After\n")).to be_empty
+    expect(headings("- - ```\n    x\n  # Inner\n")).to eq ['Inner']
+    expect(headings("> - ```\n>   x\n> # After\n")).to eq ['After']
+    expect(headings("> - a\n>\n>   ```\n>   x\n> # After\n")).to eq ['After']
+    expect(headings("- a\n\n\t```\n\tx\n# After\n")).to eq ['After']
+    expect(headings("[^a]: n\n\n  ```\n  x\n# After\n")).to eq ['After']
+    expect(headings("- %%%\n  x\n# After\n")).to eq ['After']
+    expect(headings("- a\n\npara\n\n```\nx\n# In\n```\n")).to be_empty
+  end
+
+  it 'opens a block directly after a list marker' do
+    expect(headings("- # H\n- [x] # I\n1. # J\n- - # K\n> - # L\n")).to eq %w[H I J K L]
+    expect(scoped("- ```\n  x\n  ```\n\n# After\n", 'Literal.String.Backtick')).to eq ["\n  x\n"]
+    expect(scoped("- ```js\n  x\n  ```\n", 'Name.Builtin')).to eq ['js']
+    expect(scoped("- | a | b |\n", 'Punctuation')).to eq %w[- | | |]
+    expect(scoped("- > q\n- ::: note\n  :::\n", 'Punctuation')).to eq %w[- > - ::: :::]
+    expect(headings(":: t\n: # H\n")).to eq %w[t H]
+    expect(headings("> :: t\n")).to eq ['t']
+  end
+
+  it 'keeps the text of an item that opens no block' do
+    expect(lex("- [a]: b\n- [^a]: b\n- ^ x\n").map(&:first)).not_to include('Name.Tag', 'Generic.Subheading')
+    expect(lex("- #tag\n- ... x\n").map(&:first)).not_to include 'Generic.Heading'
+    expect(scoped("- # H\n  text\n", 'Text')).to eq [' ', ' ', "\n  text\n"]
+  end
+
+  it 'reads a backtick in an info string as a code span' do
+    ["```foo```\n\n# After\n", "```=html a`b\n\n# After\n", "> ```foo```\n\n# After\n"].each do |source|
+      expect(headings(source)).to eq(['After']), source
+    end
+    expect(scoped("```foo```\n", 'Literal.String.Backtick')).to eq ['foo']
+  end
+
+  it 'reads a quoted Carve fence as one document and keeps the quote marks' do
+    tokens = lex("> ```carve\n> *a\n> b*\n>\n> | a |\n> ```\n")
+    expect(tokens.select { |name, _| name == 'Generic.Strong' }.map(&:last)).to eq %w[a b]
+    expect(tokens.count { |name, value| name == 'Punctuation' && value.start_with?('>') }).to eq 6
+    expect(lex("> ```js\n>").last).to eq %w[Punctuation >]
+  end
+
+  it 'ends a heading at a fence below it' do
+    expect(headings("# H\n  ```\n  x\n  ```\n")).to eq ['H']
+    expect(headings("# H\n  more\n").join).to eq 'H  more'
+  end
+  it 'reads a lone include directive as a block of its own (C2-N-001)' do
+    ["{{ a.crv }}\n# Next\n", "{{ a.crv #s @shift:1 }}  \n# Next\n", "- {{ \"a b.crv\" }}\n  # Next\n"].each do |source|
+      expect(headings(source)).to eq(['Next']), source
+    end
+    ["{{ a.crv }} x\n# Next\n", "{{ a.crv foo }}\n# Next\n", "x\n{{ a.crv }}\n# Next\n"].each do |source|
+      expect(headings(source)).to be_empty, source
+    end
+  end
+
+  it 'attaches a line of valid attribute blocks only' do
+    ["{.a}{.b}\n# H\n", "{ .lead }\n# H\n", "- {.a}\n  # H\n"].each do |source|
+      expect(headings(source)).to eq(['H']), source
+    end
+    ["{.a bad?}\n# H\n", "{.a}{bad?}\n# H\n", "{.a} {.b}\n# H\n"].each do |source|
+      expect(headings(source)).to be_empty, source
+    end
+    expect(scoped("{.a}{.b}\n\n# H\n", 'Name.Attribute')).to be_empty
+  end
+
+  it 'continues an item or a blockquote with a plus line (C2-B-240 to C2-B-253)' do
+    [
+      "- a\n+\n# H\n", "1. a\n+\n%% c\n# H\n", "> a\n+\n# H\n", "> a\nb\n+\n# H\n", "- +\n# H\n", "- [x] +\n# H\n",
+      "- a\n\n  b\n+\n# H\n", "- a\n  - b\n+\n{.x}\n# H\n", "::: note\n- a\n+\n# H\n:::\n"
+    ].each do |source|
+      expect(lex(source)).to include(%w[Operator +], ['Generic.Heading', 'H']), source
+    end
+    ["- a\n+\n:::\nx\n:::\n+\n# H\n", "- a\n+\n| b |\n| c |\n^ d\n+\n# H\n", "- a\n+\n```\nb\n\nc\n```\n+\n# H\n"].each do |source|
+      expect(scoped(source, 'Operator')).to eq(%w[+ +]), source
+    end
+  end
+
+  it 'reads any other plus line as text' do
+    [
+      "a\n+\n# H\n", "- a\n\n+\n# H\n", "- a\n+\n\n# H\n", "- a\n +\n# H\n", "- a\n+\n  # H\n", "- a\n+\nb\n+\n# H\n",
+      "> a\n>\n+\n# H\n", "> - a\n> +\n> # H\n", ":: t\n: d\n+\n# H\n", "- +\n- a\n", "1. +\n2. a\n", "- +\n{.x}\n# H\n"
+    ].each do |source|
+      expect(scoped(source, 'Operator').length).to eq(source.include?("b\n+") ? 1 : 0), source
+    end
+  end
+
+  it 'reads an uppercase dotted marker and a task box by the list rules' do
+    expect(scoped("A. Smith\n", 'Literal.Number.Integer')).to be_empty
+    expect(scoped("IV. Smith\n", 'Literal.Number.Integer')).to be_empty
+    expect(scoped("A.  Smith\n\nb. x\n\nC) x\n", 'Literal.Number.Integer')).to eq %w[A. b. C)]
+    expect(scoped("- [a] Apple\n- [<] b\n", 'Name.Constant')).to be_empty
+    boxes = " !-/>?Xx_".chars.map { |state| "[#{state}]" }
+    expect(scoped(boxes.map { |box| "- #{box} a\n" }.join, 'Name.Constant')).to eq boxes
+  end
+
+  it 'attaches a caption to the block directly above it (C2-B-147)' do
+    [
+      "| a |\n", "```\nx\n```\n", "![a](b)\n", "$$`x`\n", "> q\n", "> q\nlazy\n", "> ```\n> x\n> ```\n", "::: figure\na\n:::\n",
+      "{{ a.rb @code }}\n", "| a |\n%% c\n"
+    ].each do |host|
+      expect(scoped("#{host}^ cap\n", 'Generic.Subheading')).to eq(['cap']), host
+      expect(scoped("#{host}\n^ cap\n", 'Generic.Subheading')).to be_empty, host
+    end
+    ["", "a\n", "# a\n", "- a\n", "***\n", "::: note\na\n:::\n", "```=html\nx\n```\n", "a ![a](b)\n"].each do |host|
+      expect(scoped("#{host}^ cap\n", 'Generic.Subheading')).to be_empty, host
+    end
+    expect(scoped("> | a |\n> ^ cap\n", 'Generic.Subheading')).to eq ['cap']
+    expect(scoped("> ![a](b)\n> ^ cap\n", 'Generic.Subheading')).to eq ['cap']
+    expect(scoped("- | a |\n  ^ cap\n", 'Generic.Subheading')).to eq ['cap']
+    expect(scoped("| a |\n^ first\n  ^ second\n", 'Generic.Subheading')).to eq ['first', '  ^ second']
+  end
+
+  it 'keeps a fence open over the pieces of a document' do
+    [["```\n", "# In\n```\n\n# Out\n"], ["> ```", "\n> # In\n> ```\n\n# Out\n"], ["- ```\n  a\n", "  # In\n# Out\n"],
+     ["```\nabc", "```\n# In\n```\n\n# Out\n"], ["> ```\n> a", "b\n> # In\n> ```\n# Out\n"],
+     ["%%%\nx\n  ", "%%%\n# Out\n"],
+     ["> %%%\n> ", "# In\n> %%%\n# Out\n"], ["%%%\n>", "%%%\n# In\n%%%\n# Out\n"], ["- %%%\n  a\n", " ", " # In\n# Out\n"],
+     ["> %%%\n> a", "> b\n> %%%\n# Out\n"], ["%%%\n%%", "%\n# Out\n"],
+     ["%%%\nabc", "  ", "%%%\n# In\n%%%\n# Out\n"]].each do |first, *others|
+      lexer = described_class.new
+      tokens = lexer.lex(first).to_a + others.flat_map { |piece| lexer.continue_lex(piece).to_a }
+      expect(tokens.map(&:last).join).to eq [first, *others].join
+      expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last)).to eq ['Out']
+    end
+  end
+
+  it 'reads a closer that began in the last piece' do
+    lexer = described_class.new
+    lexer.lex("%%%\n  ").to_a
+    expect(lexer.continue_lex("  %%%  \n").map { |token, value| [token.qualname, value] }.first(3))
+      .to eq [['Text', '  '], ['Comment.Preproc', '%%%'], ['Comment', '  ']]
+    lexer.lex("%%%\n ").to_a
+    expect(lexer.continue_lex(" " * 100_001 + "%%%\n").map { |_, value| value }.join.length).to eq 100_005
+  end
+
+  it 'closes an item with its quote, at a quote outside it and at an attribute line' do
+    expect(headings("> - a\n\n   ```\n# x\n   ```\n\n# After\n")).to eq ['After']
+    expect(headings("- > ```\n  > x\n> # After\n")).to eq ['After']
+    expect(headings("- a\n\n{#id}\n  ```\n# x\n  ```\n\n# After\n")).to eq ['After']
+  end
+
+  it 'opens a list below the heading of an item' do
+    expect(headings("- # H\n    - child\n")).to eq ['H']
+    expect(headings("# H\n    - more\n").join).to eq 'H    - more'
+    expect(headings("- # H\n    -\n").join).to eq 'H    -'
+    lexer = described_class.new
+    tokens = lexer.lex('- # H').to_a + lexer.continue_lex("    - more\n").to_a
+    expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last)).to eq ['H', '    - more']
+    tokens = lexer.lex("# H\n  >").to_a + lexer.continue_lex("text\n").to_a
+    expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last).join).to eq 'H  >text'
+    tokens = lexer.lex("- # H\n").to_a + lexer.continue_lex("\t- child\n").to_a
+    expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last)).to eq ['H']
+    expect(headings("\t# H\n\t more\n").join).to eq "H\t more"
+  end
+
+  it 'reads the task box behind several markers' do
+    expect(scoped("- - [x] > q\n", 'Name.Constant')).to eq ['[x]']
+    expect(scoped("- *{.tag} [x] # T\n", 'Name.Constant')).to eq ['[x]']
+  end
+
+  it 'reads an opener behind a very deep indentation' do
+    expect(lex("\t" * 100_001 + "- ```\n").map(&:last).join.length).to eq 100_007
+  end
+
+  it 'reads one attachment per block' do
+    expect(scoped("- a\n+\n- b\n+\n# H\n", 'Operator')).to eq ['+']
+    expect(scoped("- a\n+\n- b\n- c\n+\n# H\n", 'Operator')).to eq %w[+ +]
+    expect(scoped("- a\n+\n| a |\n| b |\n+\n# H\n", 'Operator')).to eq %w[+ +]
+    expect(scoped("- | a |\n| b |\n+\n# H\n", 'Operator')).to be_empty
+  end
+
+  it 'reads the caption of an image, a code include, a quote and a wider div' do
+    caption = ->(source) { scoped(source, 'Generic.Subheading') }
+    expect(caption.call("- ![](a)\n^ cap\n")).to be_empty
+    expect(caption.call("- ![](a)\n  ^ cap\n\n#{'é' * 510}")).to eq ['cap']
+    expect(caption.call("- a\n+\n![x](a.png)\n^ cap\n- b\n")).to eq ['cap']
+    expect(caption.call("- a\n+\n- ![x](a.png)\n^ cap\n")).to be_empty
+    expect(caption.call("{{ a @code:.net }}\n^ cap\n")).to eq ['cap']
+    expect(caption.call("{{ a @code:\"c\\+\\+\" }}\n^ cap\n")).to eq ['cap']
+    expect(caption.call("> q\n%% c\n^ cap\n")).to eq ['cap']
+    expect(caption.call(":::: figure\n:::\nb\n:::\n::::\n^ cap\n")).to eq ['cap']
+    expect(caption.call("> ::: |\n> a\n> :::\n")).to be_empty
+    expect(caption.call("{{ a@code:ruby }}\n^ cap\n")).to eq ['cap']
+    expect(caption.call("{{ \"a @code b\" }}\n^ cap\n")).to be_empty
+  end
+
+  it 'reads a lone include by its grammar (C2-B-201 to C2-B-206)' do
+    expect(headings("{{ a.csv @cols:\"first name,age\" }}\n# H\n")).to eq ['H']
+    expect(headings("{{ \"\" }}\n# H\n")).to be_empty
+    expect(headings("{{ a #s #t }}\n# H\n")).to be_empty
+    expect(headings("{{ a“b }}\n# H\n")).to be_empty
+  end
+
+  it 'keeps the block above for a caption in the next piece' do
+    lexer = described_class.new
+    buffer = +"| a |\n"
+    lexer.lex(buffer).to_a
+    buffer.replace("^ cap\n")
+    expect(lexer.continue_lex(buffer).map { |_, value| value }).to eq ['^', ' ', 'cap', "\n"]
+    lexer.lex('- a').to_a
+    lexer.continue_lex("\n").to_a
+    expect(lexer.continue_lex("+\n# H\n").map { |token, _| token.qualname }).to include 'Operator'
+    lexer.lex("- a\r\n\r").to_a
+    lexer.continue_lex("\n").to_a
+    expect(lexer.continue_lex("+\r\n# H\r\n").map { |token, _| token.qualname }).not_to include 'Operator'
+    lexer.lex(">\n").to_a
+    expect(lexer.continue_lex("+\n# H\n").map { |token, _| token.qualname }).not_to include 'Operator'
+  end
+end

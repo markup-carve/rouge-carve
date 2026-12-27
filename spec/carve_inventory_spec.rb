@@ -9,7 +9,7 @@ RSpec.describe Rouge::Lexers::Carve do
 
   cases = [
     ['U-001', "text\n# Heading\n", nil, 'Generic.Heading'],
-    ['U-014', "- first\n+\n> note\n", 'Punctuation', 'Operator'],
+    ['U-014', "- first\n+\n> note\n", 'Operator', nil],
     ['U-031', "{.note}\n\nParagraph.\n", nil, 'Name.Attribute'],
     ['U-032', "{.a\n .b}\nParagraph.\n", nil, 'Name.Attribute'],
     ['U-044', "para\n\n___\n", nil, 'Operator'],
@@ -50,25 +50,24 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(tokens.any? { |name, value| name == 'Comment' && value.include?('after') }).to be true
   end
 
-  it 'does not end a fence at a different indentation' do
+  it 'ends a fence at a different indentation' do
     tokens = lex("```\ncode\n   ```\nafter\n")
-    expect(tokens.any? { |name, value| name == 'Literal.String.Backtick' && value.include?('after') }).to be true
+    expect(tokens).to include(['Text', "\nafter\n"])
   end
 
-  it 'keeps a plus on a marker line as text' do
-    ["- +\n```\nx\n```\n", "> +\n- item\n"].each do |source|
-      expect(lex(source).any? { |name, value| name == 'Operator' && value == '+' }).to be false
-    end
+  it 'reads a plus on a list marker line, but not on a quote line, as an operator' do
+    expect(lex("- +\n```\nx\n```\n")).to include %w[Operator +]
+    expect(lex("> +\n- item\n")).not_to include %w[Operator +]
   end
 
   it 'colors the retained combined emphasis order' do
     expect(lex('*/bold italic/*').map(&:first)).to include 'Generic.Strong'
   end
 
-  it 'treats a second caret as caption content' do
+  it 'treats a second caret line as text' do
     tokens = lex("| a | b |\n^ first\n^ second\n")
     expect(tokens.count { |name, value| name == 'Punctuation' && value == '^' }).to eq 1
-    expect(tokens.any? { |name, value| name == 'Generic.Subheading' && value.include?('^ second') }).to be true
+    expect(tokens.last).to eq ['Text', "\n^ second\n"]
   end
 
   it 'registers the public Carve grammar' do
