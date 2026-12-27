@@ -92,7 +92,8 @@ RSpec.describe Rouge::Lexers::Carve do
   it 'skips brackets in comments, attributes and destinations, and ends open forms with their label' do
     { ':kbd[x {% b] c %} y] z' => ' y', ':kbd[x {# b] c #} y] z' => ' y', ':kbd[x [a](b]c) y] z' => ' y',
       ':kbd[x <a:b]c> y] z' => ' y', ':kbd[x ![@user](b]c) y] z' => ' y', ':kbd[x [@](b]c) y] z' => ' y',
-      ':kbd[x \\^[a](b]c) y] z' => ' y', ':kbd[x ::i[a](b]c) y] z' => ' y', ':kbd[x [a]{t="]"} y] z' => ' y' }.each do |source, last|
+      ':kbd[x \\^[a](b]c) y] z' => ' y', ':kbd[x ::i[a](b]c) y] z' => ' y',
+      ':kbd[x [^n][t](b]c) y] z' => ' y', ':kbd[x [a][b][t](b]c) y] z' => ' y', ':kbd[x \\][t](b]c) y] z' => ' y', ':kbd[x [a]{t="]"} y] z' => ' y' }.each do |source, last|
       expect(scoped(source, 'Name.Function').last).to eq(last), source
       expect(lex(source).last).to eq(['Text', ' z']), source
     end
