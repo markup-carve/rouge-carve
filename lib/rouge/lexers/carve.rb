@@ -1428,7 +1428,9 @@ module Rouge
         from = @line_so_far.length
         [Punctuation, *tokens.drop(1)].each_with_index do |tok, index|
           part = ending[index + 1]
-          token tok, @current_stream.scan(/.{#{part.length - from}}/) if part.length > from
+          read = part[from..-1] || ''
+          @current_stream.pos += read.bytesize
+          token tok, read unless read.empty?
           from = [from - part.length, 0].max
         end
         true
