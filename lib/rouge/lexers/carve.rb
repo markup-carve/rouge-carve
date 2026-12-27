@@ -259,8 +259,13 @@ module Rouge
       SNIPPET_USE = /(\{\{)( +)(\$#{SNIPPET_NAME})( +)(\}\})/.freeze
       SNIPPET_GLUED = /\{ *(?:#{ATTR_KEYS})(?: +(?:#{ATTR_KEYS}))* *\}/.freeze
       SNIPPET_DEF = %r/^(\{)(\$#{SNIPPET_NAME})((?: +(?:#{ATTR_KEYS}))* *)(\})((?:#{SNIPPET_GLUED})*)(:)( )(?=[ \t]*[^ \t\n])/.freeze
-      # An include directive: a path, then a section and options (C2-N-001).
-      INCLUDE = /\{\{ +(?:"(?:\\.|[^"\\\n])*"|[^\s\#@}"“]+)(?: *(?:\#[^\s\#@}]+|@[A-Za-z_][\w-]*(?::[^\s}]+)?))* +\}\}/.freeze
+      # An include directive: a path, then options and at most one section
+      # (C2-B-201 to C2-B-206).
+      INCLUDE_OPTION = /@[A-Za-z_][A-Za-z0-9_-]*+(?::(?:"(?:[^"\\\n]|\\[^\n])*+"|'(?:[^'\\\n]|\\[^\n])*+'|(?!["'])[^@} \t\n]+))?/.freeze
+      INCLUDE_PATH = /"(?:[^"\\\n]|\\[^\n])+"|“[^”\n]+”|(?!“)[^ \t\#@}"\n]+/.freeze
+      INCLUDE = /\{\{ +(?:#{INCLUDE_PATH})(?: *#{INCLUDE_OPTION})*(?: *\#[A-Za-z0-9_][A-Za-z0-9_-]*(?: *#{INCLUDE_OPTION})*)? +\}\}/.freeze
+      # One with a `code` option, which takes a caption.
+      CODE_INCLUDE = /\{\{ +(?:#{INCLUDE_PATH})(?: *(?:#{INCLUDE_OPTION}|\#[A-Za-z0-9_][A-Za-z0-9_-]*))*? *@code(?::[A-Za-z0-9"'][^@}]*)?[ @\#]/.freeze
       # Either one alone on its line, which is a block of its own.
       DIRECTIVE_LINE = /(?:#{SNIPPET_USE}|#{INCLUDE})[ \t]*$/.freeze
 
@@ -320,6 +325,7 @@ module Rouge
             groups Text, Comment::Preproc, Comment
             # A caption may stand below comment lines under its block.
             @captionable = @current_stream.pos if @captionable == line_start_byte - 1
+            @quote_end = [@current_stream.pos, *@quote_end.drop(1)] if @quote_end&.first == line_start_byte - 1
             leave_marker
           end
 
@@ -337,7 +343,7 @@ module Rouge
             line = @current_stream.scan(/[^\n]+/)
             lex_inline(line, Text)
             open_block
-            @captionable = @current_stream.pos if line.match?(/ @code[ :]/)
+            @captionable = @current_stream.pos if line.match?(/\A#{CODE_INCLUDE}/o)
           end
 
           # A standalone attribute line attaches to the block below it.
@@ -381,18 +387,20 @@ module Rouge
           # Container divs. A reserved kind word (note, tip, figure, ...)
           # names a known container; `:::` followed by `|` is the layout form.
           rule %r/#{bol}(#{MARGIN})(:{3,})([ \t]*)([|>\\])([^\n]*)/ do |m|
+            width = m[2].length
             groups Text, Punctuation, Text, Operator
             lex_info_string(m[5])
             open_block
-            open_div
+            open_div(width)
           end
           rule %r/#{bol}(#{MARGIN})(:{3,})([ \t]*)([a-zA-Z][\w-]*)?([^\n]*)/ do |m|
             groups Text, Punctuation, Text, Keyword::Namespace
             bare = m[4].nil? && m[5].strip.empty?
+            width = m[2].length
             kind = m[4]
             lex_info_string(m[5])
             open_block
-            bare && @divs.any? ? close_div : open_div(kind)
+            bare && @divs.any? && width >= @divs.last.width ? close_div : open_div(width, kind)
           end
 
           # Headings. Carve has no setext form, so a `#` run is the only
@@ -465,7 +473,8 @@ module Rouge
           # directly above it (C2-B-175).
           rule %r/#{bol}(#{MARGIN})(?=\|#{ROW_END})/ do
             groups Text
-            @attached = line_start_byte if @row_end == line_start_byte - 1
+            @attached = line_start_byte if @row_attached && @row_end == line_start_byte - 1
+            @row_attached = @attached == line_start_byte
             lex_row
             open_block
           end
@@ -875,8 +884,11 @@ module Rouge
       # which hold the line ends in order. A host may hand over a document in
       # pieces, so text or a fence that ran up to the end of the last one may go on here.
       def stream_tokens(str)
-        @row_end = @quote_line_start = @marked_line = nil
-        @attached = @captionable = @quote_end = @lazy = nil
+        @quote_line_start = @marked_line = nil
+        # What the last piece ended with holds for the first line of this one.
+        length = @current_stream ? @current_stream.string.bytesize : 0
+        @row_end, @attached, @captionable, @lazy = [@row_end, @attached, @captionable, @lazy].map { |at| at && at - length }
+        @quote_end = [@quote_end.first - length, *@quote_end.drop(1)] if @quote_end
         # The line that the last pieces left unfinished, or :content once it can
         # no longer end a fence.
         @line_so_far = @unfinished || ''
@@ -904,7 +916,7 @@ module Rouge
       def lex_text(name)
         @open_text = nil
         base = TEXTS.fetch(name).last
-        if base == Text && (image = @current_stream.check(CAPTIONED_LINE))
+        if base == Text && (image = @current_stream.check(CAPTIONED_LINE)) && owns_caption?(image)
           @current_stream.pos += image.bytesize
           @captionable = @current_stream.pos
           return lex_inline(image, base)
@@ -929,6 +941,14 @@ module Rouge
         return unless %i[heading caption].include?(name)
 
         @items.any? ? ITEM_LABEL_END : LABEL_END
+      end
+
+      # Whether the caption below +image+ stands in the same item.
+      def owns_caption?(image)
+        return true if @items.empty? || @items.last.depth.positive?
+
+        below = @current_stream.string.byteslice(@current_stream.pos + image.bytesize + 1, 1000)
+        column(below[/\A[ \t]*/]) > @items.last.indent
       end
 
       def text_end(name)
@@ -1205,8 +1225,8 @@ module Rouge
       # An open item, description or footnote in +depth+ blockquotes, and an open
       # div. A div holds the items above index +items+; none below +floor+ closes
       # in it, since a div attached by a `+` is not indented.
-      Item = Struct.new(:indent, :depth, :kind)
-      Div = Struct.new(:kind, :items, :floor)
+      Item = Struct.new(:indent, :depth, :kind, :attached)
+      Div = Struct.new(:kind, :items, :floor, :width)
 
       # An item owns the lines indented past its marker (C2-B-025), in the
       # blockquote it stands in, and the block attached to it. A blockquote in it
@@ -1232,9 +1252,9 @@ module Rouge
         @divs.empty? ? 0 : @divs.last.floor
       end
 
-      def open_div(kind = nil)
+      def open_div(width, kind = nil)
         attached = @attached == line_start_byte
-        @divs << Div.new(kind, @items.length, attached ? @items.length : floor)
+        @divs << Div.new(kind, @items.length, attached ? @items.length : floor, width)
       end
 
       # A figure takes a caption, and what is attached to an item stays in it.
@@ -1254,7 +1274,8 @@ module Rouge
       def attaches?
         above = line_start_byte - 1
         return false if @attached == above + 1
-        return false unless in_item? || @quote_end&.first == above
+        return false unless (in_item? && !@items.last.attached) || @quote_end&.first == above
+        return true if above.negative?
 
         document_bytes.byteslice(((document_bytes.rindex("\n", above - 1) || -1) + 1)...above).match?(/[^ \t>]/n)
       end
@@ -1274,7 +1295,7 @@ module Rouge
         close_items(at, line_margin) unless @marked_line == start
         @marked_line = start
         depth = quote_depth_on_line
-        run.each_char.with_index { |char, index| @items << Item.new(at + index, depth, kind) unless char == ' ' }
+        run.each_char.with_index { |char, index| @items << Item.new(at + index, depth, kind, @attached == start) unless char == ' ' }
         return if kind == :item && !state?(:quotestart) && attach_first(bullet)
         return open_block(text, quoted) unless @current_stream.match?(/ *#{ITEM_BLOCK}/o)
 
@@ -1514,9 +1535,11 @@ module Rouge
         enter_block
         prefix = depth.positive? ? "(?:[ \\t]*>(?=[ \\t]|$)){#{depth}}[ \\t]?" : ''
         ends = ["(#{prefix})([ \\t]*)(#{closer})([ \\t]*)$"]
+        # A lone `+` and the line below it stay in the fence of an item (C2-B-256).
+        lone_plus = '(?!\\+[ \\t]*$)(?<!^\\+\\n)'
         owners = @attached == line_start ? [] : @items.drop(floor)
         inner, outer = owners.reverse.partition { |item| item.depth == depth }.map(&:first)
-        ends.unshift("(?=#{prefix}#{indent_up_to(inner.indent - (depth.positive? ? @quote_column : 0))}[^ \\t\\n])") if inner
+        ends.unshift("(?=#{prefix}#{indent_up_to(inner.indent - (depth.positive? ? @quote_column : 0))}[^ \\t\\n])#{lone_plus unless depth.positive?}") if inner
         ends.unshift("(?=#{indent_up_to(outer.indent)}[^ \\t\\n])") if outer
         ends.unshift("(?!#{prefix})") if depth.positive?
         read_fence(ends: /^(?:#{ends.join('|')})/, prefix: prefix, tokens: [line_end_token, *closer_tokens], depth: depth, block: block)
