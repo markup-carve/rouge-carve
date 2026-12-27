@@ -1548,7 +1548,10 @@ module Rouge
         end
       end
 
-      LONE_PLUS = '(?!(?<!^\n)\+[ \t]*\n)(?:(?<!^\+\n|^\+[ \t]\n)|(?<=^\n\+\n|^\n\+[ \t]\n))'
+      # A lookbehind has a fixed length, so a blank line counts up to eight spaces.
+      BLANK_LINES = ["\t", *(0..8).map { |width| ' ' * width }].map { |blank| "^#{blank}\\n" }
+      LONE_PLUS = "(?!(?<!#{BLANK_LINES.join('|')})\\+[ \\t]*\\n)" \
+                  "(?:(?<!^\\+\\n|^\\+[ \\t]\\n)|(?<=#{BLANK_LINES.flat_map { |blank| ["#{blank}\\+\\n", "#{blank}\\+[ \\t]\\n"] }.join('|')}))"
 
       # Lex a fence whose opener line was just read. It ends at a line of nothing
       # but the run +closer+ at any indentation, or without one before a line that

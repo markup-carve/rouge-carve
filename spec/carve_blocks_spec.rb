@@ -206,7 +206,7 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(headings("- ```\n  x\n+\n# y\n")).to be_empty
     ["- %%%\n  x\n+ \n# y\n", "- %%%\n+\n# H\n", "- %%%\n\n  x\n+\n# H\n", "- [x] a\n\n  %%%\n  x\n+\n# H\n"].each { |source| expect(headings(source)).to be_empty, source }
     expect(headings("- - a\n  ```\n  x\n+\n# y\n")).to be_empty
-    ["- a\n\n %%%\n+\n# H\n", "1. a\n\n  %%%\n+\n# H\n", "- %%%\n  a\n\n+\n\n# H\n"].each { |source| expect(headings(source)).to eq(['H']), source }
+    ["- a\n\n %%%\n+\n# H\n", "1. a\n\n  %%%\n+\n# H\n", "- %%%\n  a\n\n+\n\n# H\n", "- %%%\n  \n+\n\n# H\n"].each { |source| expect(headings(source)).to eq(['H']), source }
     expect(scoped("- a\n+\n- b\n+\n# H\n", 'Operator')).to eq ['+']
     expect(scoped("- a\n+\n- b\n- c\n+\n# H\n", 'Operator')).to eq %w[+ +]
     expect(scoped("- a\n+\n| a |\n| b |\n+\n# H\n", 'Operator')).to eq %w[+ +]
