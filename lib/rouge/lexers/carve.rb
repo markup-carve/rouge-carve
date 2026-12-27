@@ -578,7 +578,7 @@ module Rouge
           @open_text = nil
           text = "\n" + @current_stream.string
           ended = text.match?(/\A#{text_end(name)}/) || (label_end(name) && text.match?(/\A#{label_end(name)}/))
-          lex_text(name) if @line_so_far.match?(/[^ \t]/) || !ended
+          lex_text(name) if @within_line || !ended
         end
       end
 
@@ -833,10 +833,10 @@ module Rouge
       # pieces, so text or a fence that ran up to the end of the last one may go on here.
       def stream_tokens(str)
         @row_end = @quote_line_start = @marked_line = nil
-        # What the last pieces hold of an unfinished line.
-        @line_so_far = @unfinished || ''
+        # Whether the last piece ended within a line, behind more than its margin.
+        @within_line = @unfinished
         cut = str.rindex("\n")
-        @unfinished = cut ? str[(cut + 1)..-1] : @line_so_far + str
+        @unfinished = (cut.nil? && @within_line) || str[((cut || -1) + 1)..-1].match?(/[^ \t>]/)
         push :continued if (@open_text || @open_fence) && state?(:block)
         return super unless str.include?("\r\n")
 
@@ -1393,34 +1393,22 @@ module Rouge
           token tokens.first, line_end
           @open_fence[:open] = true
         end
-        return if open && !@line_so_far.empty? && resume_fence_line
-        return if @current_stream.eos?
+        # The rest of a line that began in the last piece is not judged again.
+        rest = open && @within_line ? @current_stream.scan(/[^\n]*\n?/) : ''
+        return if @current_stream.eos? && rest.empty?
 
-        length = @current_stream.exist?(ends)
+        length = @current_stream.exist?(ends) unless @current_stream.eos?
         body = length ? @current_stream.peek(length - @current_stream.matched_size) : @current_stream.rest
         closing = length && @current_stream[3] ? (1..4).map { |index| @current_stream[index] } : []
         @open_fence = nil if length
         @current_stream.pos += body.bytesize + closing.sum(&:bytesize)
+        body = rest + body
         if prefix.empty?
           block.call(body)
         else
-          weave(body.scan(/^#{prefix}/)) { block.call(body.gsub(/^#{prefix}/, '')) }
+          weave(body.scan(/^#{prefix}/), rest.empty?) { block.call(body.gsub(/^#{prefix}/, '')) }
         end
         closing.zip([Punctuation, *tokens.drop(1)]) { |text, tok| token tok, text }
-      end
-
-      # Read the rest of a line that began in the last piece, and tell whether the
-      # fence ends with it.
-      def resume_fence_line
-        line = @current_stream.check(/[^\n]*/)
-        ending = (@line_so_far + line).match(@open_fence[:ends])
-        unless ending
-          @open_fence[:block].call(@current_stream.scan(/[^\n]*\n?/))
-          return false
-        end
-        token @open_fence[:tokens][2], @current_stream.scan(/[^\n]*/) if ending[3]
-        @open_fence = nil
-        true
       end
 
       # A pattern for an indentation of at most +width+ columns.
@@ -1437,9 +1425,8 @@ module Rouge
       end
 
       # Put the blockquote +prefixes+ back in front of the lines lexed in the block.
-      def weave(prefixes)
+      def weave(prefixes, line_start = true)
         outer = @output_stream
-        line_start = true
         @output_stream = proc do |tok, val|
           val.each_line do |line|
             outer.call(Punctuation, prefixes.shift) if line_start
