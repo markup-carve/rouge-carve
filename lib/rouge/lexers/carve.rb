@@ -1243,7 +1243,7 @@ module Rouge
       # An open item, description or footnote in +depth+ blockquotes, and an open
       # div. A div holds the items above index +items+; none below +floor+ closes
       # in it, since a div attached by a `+` is not indented.
-      Item = Struct.new(:indent, :depth, :kind, :attached, :content)
+      Item = Struct.new(:indent, :depth, :kind, :attached)
       Div = Struct.new(:kind, :items, :floor, :width)
 
       # An item owns the lines indented past its marker (C2-B-025), in the
@@ -1313,11 +1313,7 @@ module Rouge
         close_items(at, line_margin) unless @marked_line == start
         @marked_line = start
         depth = quote_depth_on_line
-        run.each_char.with_index { |char, index| @items << Item.new(at + index, depth, kind, @attached == start, at + index + 2) unless char == ' ' }
-        line = @current_stream.string.byteslice(start...@current_stream.pos)
-        # A task box is part of the content (C2-B-027).
-        box = line[/#{TASK_BOX}\z/o]
-        @items.last.content = column(box ? line.delete_suffix(box) : line + @current_stream.check(/ */))
+        run.each_char.with_index { |char, index| @items << Item.new(at + index, depth, kind, @attached == start) unless char == ' ' }
         return if kind == :item && !state?(:quotestart) && attach_first(bullet)
         return open_block(text, quoted) unless @current_stream.match?(/ *#{ITEM_BLOCK}/o)
 
@@ -1548,39 +1544,27 @@ module Rouge
         end
       end
 
-      # A lookbehind has a fixed length, so a blank line counts up to eight spaces.
-      BLANK_LINES = ["\t", *(0..8).map { |width| ' ' * width }].map { |blank| "^#{blank}\\n" }
-      LONE_PLUS = "(?!(?<!#{BLANK_LINES.join('|')})\\+[ \\t]*\\n)" \
-                  "(?:(?<!^\\+\\n|^\\+[ \\t]\\n)|(?<=#{BLANK_LINES.flat_map { |blank| ["#{blank}\\+\\n", "#{blank}\\+[ \\t]\\n"] }.join('|')}))"
-
       # Lex a fence whose opener line was just read. It ends at a line of nothing
       # but the run +closer+ at any indentation, or without one before a line that
       # its item does not own or that leaves its blockquote.
       def lex_fence(closer, line_end_token, closer_tokens, &block)
         depth = quote_depth_on_line
         line_start = line_start_byte
-        marked = @marked_line == line_start
-        opener = line_margin
         enter_block
         prefix = depth.positive? ? "(?:[ \\t]*>(?=[ \\t]|$)){#{depth}}[ \\t]?" : ''
         ends = ["(#{prefix})([ \\t]*)(#{closer})([ \\t]*)$"]
         owners = @attached == line_start ? [] : @items.drop(floor)
         inner, outer = owners.reverse.partition { |item| item.depth == depth }.map(&:first)
         ends.unshift("(?=#{prefix}#{indent_up_to(inner.indent - (depth.positive? ? @quote_column : 0))}[^ \\t\\n])") if inner
-        # A lone `+` and the line below it stay in a fence at the content column
-        # of its item, unless a blank line is above (C2-B-242, C2-B-256).
-        if inner && depth.zero? && inner.kind == :item && (marked || opener >= inner.content)
-          plus_ends = /^(?:#{[ends.first + LONE_PLUS, *ends.drop(1)].join('|')})/
-        end
         ends.unshift("(?=#{indent_up_to(outer.indent)}[^ \\t\\n])") if outer
         ends.unshift("(?!#{prefix})") if depth.positive?
-        read_fence(ends: /^(?:#{ends.join('|')})/, plus_ends: plus_ends, prefix: prefix, tokens: [line_end_token, *closer_tokens], depth: depth, block: block)
+        read_fence(ends: /^(?:#{ends.join('|')})/, prefix: prefix, tokens: [line_end_token, *closer_tokens], depth: depth, block: block)
       end
 
       # Read a fence from its first line end, or from the start of the next piece
       # of a document, up to what +ends+ it.
-      def read_fence(ends:, plus_ends:, prefix:, tokens:, depth:, block:, open: false)
-        @open_fence = { ends: ends, plus_ends: plus_ends, prefix: prefix, tokens: tokens, depth: depth, block: block, open: open }
+      def read_fence(ends:, prefix:, tokens:, depth:, block:, open: false)
+        @open_fence = { ends: ends, prefix: prefix, tokens: tokens, depth: depth, block: block, open: open }
         unless open
           unless (line_end = @current_stream.scan(/\n/))
             @open_fence = nil unless @current_stream.eos?
@@ -1590,8 +1574,6 @@ module Rouge
           token tokens.first, line_end
           @open_fence[:open] = true
         end
-        # The pattern cannot see a blank line of the last piece.
-        ends = plus_ends if plus_ends && (!open || @text_above_piece)
         rest = ''
         unless !open || @line_so_far.empty?
           return if @line_so_far != :content && end_unfinished_line(ends, tokens)
