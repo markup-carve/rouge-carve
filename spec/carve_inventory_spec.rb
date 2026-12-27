@@ -50,9 +50,9 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(tokens.any? { |name, value| name == 'Comment' && value.include?('after') }).to be true
   end
 
-  it 'does not end a fence at a different indentation' do
+  it 'ends a fence at a different indentation' do
     tokens = lex("```\ncode\n   ```\nafter\n")
-    expect(tokens.any? { |name, value| name == 'Literal.String.Backtick' && value.include?('after') }).to be true
+    expect(tokens).to include(['Text', "\nafter\n"])
   end
 
   it 'keeps a plus on a marker line as text' do
