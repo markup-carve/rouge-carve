@@ -204,7 +204,7 @@ RSpec.describe Rouge::Lexers::Carve do
 
   it 'keeps a plus line in the fence of an item, and one attachment per block' do
     expect(headings("- ```\n  x\n+\n# y\n")).to be_empty
-    ["- %%%\n  x\n+ \n# y\n", "- %%%\n+\n# H\n", "- [x] a\n\n  %%%\n  x\n+\n# H\n"].each { |source| expect(headings(source)).to be_empty, source }
+    ["- %%%\n  x\n+ \n# y\n", "- %%%\n+\n# H\n", "- %%%\n\n  x\n+\n# H\n", "- [x] a\n\n  %%%\n  x\n+\n# H\n"].each { |source| expect(headings(source)).to be_empty, source }
     expect(headings("- - a\n  ```\n  x\n+\n# y\n")).to be_empty
     ["- a\n\n %%%\n+\n# H\n", "1. a\n\n  %%%\n+\n# H\n", "- %%%\n  a\n\n+\n\n# H\n"].each { |source| expect(headings(source)).to eq(['H']), source }
     expect(scoped("- a\n+\n- b\n+\n# H\n", 'Operator')).to eq ['+']
@@ -246,6 +246,9 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(lexer.continue_lex("+\n# H\n").map { |token, _| token.qualname }).to include 'Operator'
     lexer.lex("- %%%\n  x\n").to_a
     expect(lexer.continue_lex("+\n# H\n").map { |token, _| token.qualname }).not_to include 'Generic.Heading'
+    lexer.lex("- %%%\n  x\n").to_a
+    lexer.continue_lex('+').to_a
+    expect(lexer.continue_lex("abc\n").map { |token, _| token.qualname }).not_to include 'Comment'
     lexer.lex("- a\r\n\r").to_a
     lexer.continue_lex("\n").to_a
     expect(lexer.continue_lex("+\r\n# H\r\n").map { |token, _| token.qualname }).not_to include 'Operator'

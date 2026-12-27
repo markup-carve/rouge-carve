@@ -1548,7 +1548,7 @@ module Rouge
         end
       end
 
-      LONE_PLUS = '(?!(?<!^\n)\+[ \t]*$)(?:(?<!^\+\n|^\+[ \t]\n)|(?<=^\n\+\n|^\n\+[ \t]\n))'
+      LONE_PLUS = '(?!(?<!^\n)\+[ \t]*\n)(?:(?<!^\+\n|^\+[ \t]\n)|(?<=^\n\+\n|^\n\+[ \t]\n))'
 
       # Lex a fence whose opener line was just read. It ends at a line of nothing
       # but the run +closer+ at any indentation, or without one before a line that
@@ -1587,8 +1587,8 @@ module Rouge
           token tokens.first, line_end
           @open_fence[:open] = true
         end
-        # The pattern cannot see a blank line that is already read.
-        ends = plus_ends if plus_ends && (open ? @text_above_piece : !@current_stream.check(/[ \t]*\n/))
+        # The pattern cannot see a blank line of the last piece.
+        ends = plus_ends if plus_ends && (!open || @text_above_piece)
         rest = ''
         unless !open || @line_so_far.empty?
           return if @line_so_far != :content && end_unfinished_line(ends, tokens)
