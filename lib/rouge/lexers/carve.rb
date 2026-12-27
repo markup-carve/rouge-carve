@@ -75,6 +75,11 @@ module Rouge
         SEPARATOR = "\t".freeze
       end
 
+      # Rouge looks in its own gem, and up to version 4 it ignores a path that was set.
+      def self.demo_file(*args)
+        args.empty? ? Pathname.new(File.expand_path('../demos/carve', __dir__)) : super
+      end
+
       title 'Carve 0.2'
       desc 'Carve, a lightweight markup language for documents and the web'
 

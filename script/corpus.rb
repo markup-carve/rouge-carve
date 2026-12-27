@@ -3,14 +3,24 @@
 require 'json'
 
 # Every Carve source in the spec checkout at +root+: the .crv files, and the
-# inputs (and served include files) of the 0.2 conformance corpus.
+# inputs (standard input and served include files too) of the 0.2 conformance
+# corpus.
 module CorpusSources
   CONFORMANCE = %w[examples.json extensions.json].freeze
+
+  # Commands, and a flag, that read another format than Carve 0.2.
+  OTHER_FORMATS = %w[import migrate-ast upgrade --from-ast].freeze
 
   # One clause case file per lead clause; specifications up to 0.2.3 hold one clause-cases.json.
   def self.conformance_files(dir)
     split = Dir.glob('*.json', base: File.join(dir, 'clause-cases')).sort.map { |name| File.join('clause-cases', name) }
     CONFORMANCE + (split.empty? ? ['clause-cases.json'] : split)
+  end
+
+  # Whether a command-line case reads Carve from its standard input.
+  def self.carve_stdin?(entry)
+    words = entry.values_at('command', 'args', 'argv').flatten.grep(String).flat_map(&:split)
+    entry['stdin'].is_a?(String) && (words & OTHER_FORMATS).empty?
   end
 
   def self.each(root)
@@ -29,6 +39,7 @@ module CorpusSources
       entries = doc['examples'] || doc['cases'] or abort "#{path} holds no examples or cases"
       entries.each do |entry|
         yield "#{name}##{entry['id']}", entry['input'] if entry['input'].is_a?(String)
+        yield "#{name}##{entry['id']}", entry['stdin'] if carve_stdin?(entry)
         (entry['files'] || {}).each do |file, body|
           yield "#{name}##{entry['id']}:#{file}", body['text'] if body.is_a?(Hash) && body['text'].is_a?(String)
         end
