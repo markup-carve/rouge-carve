@@ -1308,12 +1308,18 @@ module Rouge
         @items.any? && @items.last.kind == :item && (@divs.empty? || @divs.last.items < @items.length)
       end
 
-      # Whether an item or a blockquote owns the line above, which must hold
-      # more than quote marks.
+      # Whether an item or a blockquote owns the line above, which must hold text.
       def attaches?
         above = line_start_byte - 1
         return false if @attached == above + 1
         return false unless (in_item? && !@items.last.attached) || @quote_end&.first == above
+
+        below_text?
+      end
+
+      # Whether the line above holds more than quote marks.
+      def below_text?
+        above = line_start_byte - 1
         return @text_above_piece if above.negative?
 
         document_bytes.byteslice(((document_bytes.rindex("\n", above - 1) || -1) + 1)...above).match?(/[^ \t>]/n)
@@ -1573,18 +1579,20 @@ module Rouge
         enter_block
         prefix = depth.positive? ? "(?:[ \\t]*>(?=[ \\t]|$)){#{depth}}[ \\t]?" : ''
         ends = ["(#{prefix})([ \\t]*)(#{closer})([ \\t]*)$"]
+        attached_ends = /^#{ends.first}/ if depth.zero? && in_item? && !@items.last.attached
         owners = @attached == line_start ? [] : @items.drop(floor)
         inner, outer = owners.reverse.partition { |item| item.depth == depth }.map(&:first)
         ends.unshift("(?=#{prefix}#{indent_up_to(inner.indent - (depth.positive? ? @quote_column : 0))}[^ \\t\\n])") if inner
         ends.unshift("(?=#{indent_up_to(outer.indent)}[^ \\t\\n])") if outer
         ends.unshift("(?!#{prefix})") if depth.positive?
-        read_fence(ends: /^(?:#{ends.join('|')})/, prefix: prefix, tokens: [line_end_token, *closer_tokens], depth: depth, block: block)
+        read_fence(ends: /^(?:#{ends.join('|')})/, attached_ends: attached_ends, prefix: prefix,
+                   tokens: [line_end_token, *closer_tokens], depth: depth, block: block)
       end
 
       # Read a fence from its first line end, or from the start of the next piece
       # of a document, up to what +ends+ it.
-      def read_fence(ends:, prefix:, tokens:, depth:, block:, open: false)
-        @open_fence = { ends: ends, prefix: prefix, tokens: tokens, depth: depth, block: block, open: open }
+      def read_fence(ends:, attached_ends:, prefix:, tokens:, depth:, block:, open: false)
+        @open_fence = { ends: ends, attached_ends: attached_ends, prefix: prefix, tokens: tokens, depth: depth, block: block, open: open }
         unless open
           unless (line_end = @current_stream.scan(/\n/))
             @open_fence = nil unless @current_stream.eos?
@@ -1603,7 +1611,12 @@ module Rouge
         return if @current_stream.eos? && rest.empty?
 
         length = @current_stream.exist?(ends) unless @current_stream.eos?
-        body = length ? @current_stream.peek(length - @current_stream.matched_size) : @current_stream.rest
+        # Without a closer the match is empty and has no groups to keep.
+        if length && attached_ends && !@current_stream[3] && attaches_code?(@current_stream.pos + length)
+          @open_fence[:ends] = attached_ends
+          length = @current_stream.exist?(attached_ends)
+        end
+        body = length ? @current_stream.peek(length - (@current_stream[3] ? @current_stream.matched_size : 0)) : @current_stream.rest
         closing = length && @current_stream[3] ? (1..4).map { |index| @current_stream[index] } : []
         @open_fence = nil if length
         @current_stream.pos += body.bytesize + closing.sum(&:bytesize)
@@ -1615,6 +1628,16 @@ module Rouge
         closing.zip([Punctuation, *tokens.drop(1)]) { |text, tok| token tok, text }
         @quote_end = [@current_stream.pos, depth, @quote_end&.last] if depth.positive? && closing.any?
         closing.any?
+      end
+
+      # Whether the line at byte +at+ is a `+` that attaches the unindented code
+      # below it to the item of the fence.
+      def attaches_code?(at)
+        start = @current_stream.pos
+        @current_stream.pos = at
+        plus = @current_stream.match?(/\+#{ATTACHES}/o) && below_text?
+        @current_stream.pos = start
+        plus
       end
 
       # Tell whether an open fence ends with the line that the last pieces began,

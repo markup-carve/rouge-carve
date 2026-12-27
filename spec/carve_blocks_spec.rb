@@ -277,4 +277,23 @@ RSpec.describe Rouge::Lexers::Carve do
       expect(headings(source)).to eq(['t']), source
     end
   end
+
+  it 'keeps the code that a plus line attaches in the fence of an item (C2-B-240 to C2-B-253)' do
+    code = ->(source) { scoped(source, 'Literal.String.Backtick').join }
+    expect(code.call("- ```\n  a\n+\nb\n\n# c\n  ```\n\n# H\n")).to eq "\n  a\n+\nb\n\n# c\n"
+    expect(code.call("- ```\n  a\n+\nb\n+\n\nc\n```\n")).to eq "\n  a\n+\nb\n+\n\nc\n"
+    expect(code.call("1. ```\n+\nb\n   ```\n")).to eq "\n+\nb\n"
+    expect(code.call("- - x\n\n    ```\n    a\n+\n%% c\nb\n    ```\n")).to eq "\n    a\n+\n%% c\nb\n"
+    expect(headings("- %%%\n  a\n+\n# b\n  %%%\n# H\n")).to eq ['H']
+    lexer = described_class.new
+    tokens = lexer.lex("- ```\n  a\n").to_a + lexer.continue_lex("+\n# b\n").to_a + lexer.continue_lex("# c\n  ```\n# H\n").to_a
+    expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last)).to eq ['H']
+  end
+
+  it 'ends the fence of an item at any other plus line' do
+    ["- ```\n  a\n+\n  b\n", "- ```\n  a\n+ y\n", "- ```\n  a\n\n+\nb\n", "- ```\n  a\n+\n\nb\n",
+     "- ::: x\n  ```\n  a\n+\nb\n", ":: t\n: ```\n  a\n+\nb\n"].each do |source|
+      expect(scoped(source, 'Literal.String.Backtick').join).not_to include('+'), source
+    end
+  end
 end
