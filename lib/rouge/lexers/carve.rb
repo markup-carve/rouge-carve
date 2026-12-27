@@ -87,6 +87,7 @@ module Rouge
       start do
         @bytes_source = @bytes = @separator_source = @separator_below = nil
         @content = @row_end = @open_text = @open_fence = @unfinished = nil
+        @piece_length = @last_line = nil
         @items = []
         @divs = []
         @marked_line = @attached = @captionable = @quote_end = @lazy = nil
@@ -262,10 +263,10 @@ module Rouge
       # An include directive: a path, then options and at most one section
       # (C2-B-201 to C2-B-206).
       INCLUDE_OPTION = /@[A-Za-z_][A-Za-z0-9_-]*+(?::(?:"(?:[^"\\\n]|\\[^\n])*+"|'(?:[^'\\\n]|\\[^\n])*+'|(?!["'])[^@} \t\n]+))?/.freeze
-      INCLUDE_PATH = /"(?:[^"\\\n]|\\[^\n])+"|“[^”\n]+”|(?!“)[^ \t\#@}"\n]+/.freeze
+      INCLUDE_PATH = /"(?:[^"\\\n]|\\[^\n])+"|“[^”\n]+”|[^ \t\#@}"“\n]+/.freeze
       INCLUDE = /\{\{ +(?:#{INCLUDE_PATH})(?: *#{INCLUDE_OPTION})*(?: *\#[A-Za-z0-9_][A-Za-z0-9_-]*(?: *#{INCLUDE_OPTION})*)? +\}\}/.freeze
       # One with a `code` option, which takes a caption.
-      CODE_INCLUDE = /\{\{ +(?:#{INCLUDE_PATH})(?: *(?:#{INCLUDE_OPTION}|\#[A-Za-z0-9_][A-Za-z0-9_-]*))*? *@code(?::[A-Za-z0-9"'][^@}]*)?[ @\#]/.freeze
+      CODE_INCLUDE = /\{\{ +(?:#{INCLUDE_PATH})(?: *(?:#{INCLUDE_OPTION}|\#[A-Za-z0-9_][A-Za-z0-9_-]*))*? *@code(?::(?:[-\w+\#.\/]+|"[-\w+\#.\/]+"|'[-\w+\#.\/]+'))?(?=[ @\#])/.freeze
       # Either one alone on its line, which is a block of its own.
       DIRECTIVE_LINE = /(?:#{SNIPPET_USE}|#{INCLUDE})[ \t]*$/.freeze
 
@@ -886,7 +887,8 @@ module Rouge
       def stream_tokens(str)
         @quote_line_start = @marked_line = nil
         # What the last piece ended with holds for the first line of this one.
-        length = @current_stream ? @current_stream.string.bytesize : 0
+        length = @piece_length || 0
+        @line_above = @last_line
         @row_end, @attached, @captionable, @lazy = [@row_end, @attached, @captionable, @lazy].map { |at| at && at - length }
         @quote_end = [@quote_end.first - length, *@quote_end.drop(1)] if @quote_end
         # The line that the last pieces left unfinished, or :content once it can
@@ -897,6 +899,7 @@ module Rouge
         @unfinished += str[((cut || -1) + 1)..-1] unless @unfinished == :content
         @unfinished = :content unless @unfinished == :content || @unfinished.match?(/\A(?=.{0,999}\z)[ \t>]*[`%:]*[ \t]*\z/)
         push :continued if (@open_text || @open_fence) && state?(:block)
+        keep_last_line(str)
         return super unless str.include?("\r\n")
 
         ends = str.scan(/\r?\n/).each
@@ -904,6 +907,14 @@ module Rouge
       end
 
       private
+
+      # A host may reuse its buffer, so nothing is read from the last piece later.
+      def keep_last_line(str)
+        @piece_length = str.bytesize - str.scan("\r\n").length
+        finish = str.end_with?("\n") ? str.length - 1 : str.length
+        start = finish.zero? ? nil : str.rindex("\n", finish - 1)
+        @last_line = str[((start || -1) + 1)...finish].delete("\r")
+      end
 
       # A piece of inline content: its tokens so far, and per kind of closer the
       # byte positions in it, each found once so that a run of unclosed openers
@@ -945,10 +956,13 @@ module Rouge
 
       # Whether the caption below +image+ stands in the same item.
       def owns_caption?(image)
-        return true if @items.empty? || @items.last.depth.positive?
+        return true if @items.empty? || @items.last.depth.positive? || @attached == line_start_byte
 
-        below = @current_stream.string.byteslice(@current_stream.pos + image.bytesize + 1, 1000)
-        column(below[/\A[ \t]*/]) > @items.last.indent
+        start = @current_stream.pos
+        @current_stream.pos += image.bytesize + 1
+        margin = @current_stream.check(/[ \t]*/)
+        @current_stream.pos = start
+        column(margin) > @items.last.indent
       end
 
       def text_end(name)
@@ -1275,7 +1289,7 @@ module Rouge
         above = line_start_byte - 1
         return false if @attached == above + 1
         return false unless (in_item? && !@items.last.attached) || @quote_end&.first == above
-        return true if above.negative?
+        return @line_above.to_s.match?(/[^ \t>]/) if above.negative?
 
         document_bytes.byteslice(((document_bytes.rindex("\n", above - 1) || -1) + 1)...above).match?(/[^ \t>]/n)
       end
@@ -1532,14 +1546,17 @@ module Rouge
       def lex_fence(closer, line_end_token, closer_tokens, &block)
         depth = quote_depth_on_line
         line_start = line_start_byte
+        marked = @marked_line == line_start
+        opener = line_margin
         enter_block
         prefix = depth.positive? ? "(?:[ \\t]*>(?=[ \\t]|$)){#{depth}}[ \\t]?" : ''
         ends = ["(#{prefix})([ \\t]*)(#{closer})([ \\t]*)$"]
-        # A lone `+` and the line below it stay in the fence of an item (C2-B-256).
-        lone_plus = '(?!\\+[ \\t]*$)(?<!^\\+\\n)'
+        # A lone `+` and the line below it stay in a fence at the content column
+        # of its item (C2-B-256).
+        lone_plus = '(?!\\+[ \\t]*$)(?<!^\\+\\n|^\\+[ \\t]\\n)'
         owners = @attached == line_start ? [] : @items.drop(floor)
         inner, outer = owners.reverse.partition { |item| item.depth == depth }.map(&:first)
-        ends.unshift("(?=#{prefix}#{indent_up_to(inner.indent - (depth.positive? ? @quote_column : 0))}[^ \\t\\n])#{lone_plus unless depth.positive?}") if inner
+        ends.unshift("(?=#{prefix}#{indent_up_to(inner.indent - (depth.positive? ? @quote_column : 0))}[^ \\t\\n])#{lone_plus if depth.zero? && inner.kind == :item && (marked || opener >= inner.indent + 2)}") if inner
         ends.unshift("(?=#{indent_up_to(outer.indent)}[^ \\t\\n])") if outer
         ends.unshift("(?!#{prefix})") if depth.positive?
         read_fence(ends: /^(?:#{ends.join('|')})/, prefix: prefix, tokens: [line_end_token, *closer_tokens], depth: depth, block: block)

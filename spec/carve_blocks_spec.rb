@@ -204,6 +204,8 @@ RSpec.describe Rouge::Lexers::Carve do
 
   it 'keeps a plus line in the fence of an item, and one attachment per block' do
     expect(headings("- ```\n  x\n+\n# y\n")).to be_empty
+    expect(headings("- %%%\n  x\n+ \n# y\n")).to be_empty
+    expect(headings("- a\n\n %%%\n+\n# H\n")).to eq ['H']
     expect(scoped("- a\n+\n- b\n+\n# H\n", 'Operator')).to eq ['+']
     expect(scoped("- a\n+\n- b\n- c\n+\n# H\n", 'Operator')).to eq %w[+ +]
     expect(scoped("- a\n+\n| a |\n| b |\n+\n# H\n", 'Operator')).to eq %w[+ +]
@@ -213,7 +215,9 @@ RSpec.describe Rouge::Lexers::Carve do
   it 'reads the caption of an image, a code include, a quote and a wider div' do
     caption = ->(source) { scoped(source, 'Generic.Subheading') }
     expect(caption.call("- ![](a)\n^ cap\n")).to be_empty
-    expect(caption.call("- ![](a)\n  ^ cap\n")).to eq ['cap']
+    expect(caption.call("- ![](a)\n  ^ cap\n\n#{'é' * 510}")).to eq ['cap']
+    expect(caption.call("- a\n+\n![x](a.png)\n^ cap\n- b\n")).to eq ['cap']
+    expect(caption.call("{{ a @code:.net }}\n^ cap\n")).to eq ['cap']
     expect(caption.call("> q\n%% c\n^ cap\n")).to eq ['cap']
     expect(caption.call(":::: figure\n:::\nb\n:::\n::::\n^ cap\n")).to eq ['cap']
     expect(caption.call("> ::: |\n> a\n> :::\n")).to be_empty
@@ -225,11 +229,16 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(headings("{{ a.csv @cols:\"first name,age\" }}\n# H\n")).to eq ['H']
     expect(headings("{{ \"\" }}\n# H\n")).to be_empty
     expect(headings("{{ a #s #t }}\n# H\n")).to be_empty
+    expect(headings("{{ a“b }}\n# H\n")).to be_empty
   end
 
   it 'keeps the block above for a caption in the next piece' do
     lexer = described_class.new
-    lexer.lex("| a |\n").to_a
-    expect(lexer.continue_lex("^ cap\n").map { |_, value| value }).to eq ['^', ' ', 'cap', "\n"]
+    buffer = +"| a |\n"
+    lexer.lex(buffer).to_a
+    buffer.replace("^ cap\n")
+    expect(lexer.continue_lex(buffer).map { |_, value| value }).to eq ['^', ' ', 'cap', "\n"]
+    lexer.lex(">\n").to_a
+    expect(lexer.continue_lex("+\n# H\n").map { |token, _| token.qualname }).not_to include 'Operator'
   end
 end
