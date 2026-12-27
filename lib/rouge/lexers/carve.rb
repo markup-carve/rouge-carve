@@ -1026,8 +1026,7 @@ module Rouge
         pairs = {}
         open = []
         each_unhidden(text, BRACKETS) do |mark, at|
-          # The key of a reference link has no destination either.
-          next open << [at, mark == '![' || (mark == '[' && (at.zero? || text.getbyte(at - 1) != 93))] unless mark == ']'
+          next open << [at, %w([ ![).include?(mark)] unless mark == ']'
 
           start, link = open.pop
           pairs[start] = at if start
@@ -1050,7 +1049,7 @@ module Rouge
       HIDES = { '{%' => '%}', '{#' => '#}' }.freeze
 
       # Yield each +mark+ of +pattern+ and its last byte's position, outside escapes and code spans.
-      # A destination follows where the block says so.
+      # A destination or a reference key follows where the block says so.
       def each_unhidden(text, pattern)
         runs = nil
         scanner = StringScanner.new(text, fixed_anchor: true)
@@ -1065,7 +1064,7 @@ module Rouge
             scanner.pos = at + 2 if at
           elsif (mark = scanner[:mark])
             linked = yield(mark, scanner.pos - 1)
-            scanner.skip(/\(#{LINK_TARGET}\)/o) if mark == ']' && linked
+            scanner.skip(/\(#{LINK_TARGET}\)|#{LABEL}/o) if mark == ']' && linked
           end
         end
       end
