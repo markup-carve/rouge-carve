@@ -105,7 +105,7 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(lexer.continue_lex("  %%%  \n").map { |token, value| [token.qualname, value] }.first(3))
       .to eq [['Text', '  '], ['Comment.Preproc', '%%%'], ['Comment', '  ']]
     lexer.lex("%%%\n ").to_a
-    expect(lexer.continue_lex(" " * 100_001 + "%%%\n").map(&:last).join.length).to eq 100_005
+    expect(lexer.continue_lex(" " * 100_001 + "%%%\n").map { |_, value| value }.join.length).to eq 100_005
   end
 
   it 'closes an item with its quote, at a quote outside it and at an attribute line' do
