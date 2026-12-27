@@ -23,6 +23,14 @@ RSpec.describe Rouge::Lexers::Carve do
     end
   end
 
+  it 'reads a string that changed between two continued calls' do
+    source = +"*a*\n\n"
+    lexer = described_class.new
+    lexer.lex(source).each {}
+    source.replace("*😀*\n\n")
+    expect(lexer.continue_lex(source).to_a.map(&:last).join).to eq source
+  end
+
   it 'holds no text of an earlier document after the next one' do
     sources = ['*bold*', '^[note]', "= T\n:: term\n: description", ":: a\n: b\n\n: c", "```ruby\nx = 1\n```"]
     lexer = described_class.new
