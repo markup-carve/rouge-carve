@@ -328,4 +328,16 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(scoped("> ![a](b)\n> c\n> ^ d\n", 'Generic.Subheading')).to be_empty
     expect(scoped("> a\n> b\n^ d\n", 'Generic.Subheading')).to eq ['d']
   end
+
+  it 'continues a row of an item right of its marker only' do
+    ["- | a |\n + b |\n", "1. | a |\n  + b |\n", "> - | a |\n>  + b |\n", "- a\n+\n| a |\n+ b |\n", ":: t\n: | a |\n + b |\n"].each do |source|
+      expect(scoped(source, 'Operator')).to include('+'), source
+      expect(scoped(source, 'Punctuation').count('|')).to eq(3), source
+    end
+    ["- | a |\n+ b |\n", "1. | a |\n+ b |\n", "> - | a |\n> + b |\n", ":: t\n: | a |\n+ b |\n", "- - | a |\n  + b |\n"].each do |source|
+      expect(scoped(source, 'Operator')).to be_empty, source
+      expect(scoped(source, 'Punctuation').count('|')).to eq(2), source
+    end
+    expect(headings("- | a |\n+ b |\n# c\n")).to be_empty
+  end
 end

@@ -493,7 +493,7 @@ module Rouge
             open_block
           end
           rule %r/#{bol}(?=(#{MARGIN})\+(?:\\.|[^\\\n])*\|[ \t]*$)/ do |m|
-            if @row_end == line_start_byte - 1 && @row_depth == quote_depth_on_line
+            if continues_row?(m[1])
               @current_stream.pos += m[1].bytesize
               token Text, m[1]
               lex_row
@@ -1224,6 +1224,14 @@ module Rouge
         runs = {}
         (runs[scanner.matched_size] ||= []) << scanner.pos - scanner.matched_size while scanner.scan_until(/`+/)
         runs
+      end
+
+      # Whether a `+` row behind +margin+ continues the row above it. Below a row of an
+      # item it stands right of the item's marker, or it ends the item.
+      def continues_row?(margin)
+        return false unless @row_end == line_start_byte - 1 && @row_depth == quote_depth_on_line
+
+        @row_attached || @items.empty? || opener_column(margin) > @items.last.indent
       end
 
       # Lex a table row from its first mark to the end of the line. The cells are
