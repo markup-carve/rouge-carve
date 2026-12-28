@@ -340,4 +340,46 @@ RSpec.describe Rouge::Lexers::Carve do
     end
     expect(headings("- | a |\n+ b |\n# c\n")).to be_empty
   end
+
+  it 'ends a fence left of the content column of its item at a plus line (C2-B-256)' do
+    ["- a\n\n ```\n+\n# N\n", "1. a\n\n  ```\n x\n+\n# N\n", "-   a\n\n  ```\n+\n# N\n", "- - a\n\n   ```\n+\n# N\n",
+     "- - a\n\n ```\n+\n# N\n"].each do |source|
+      expect(headings(source)).to eq(['N']), source
+    end
+    ["- a\n\n  ```\n+\n# N\n", "1. a\n\n   ```\n+\n# N\n", "-{.x} a\n\n  ```\n+\n# N\n", "- [x] a\n\n  ```\n+\n# N\n"].each do |source|
+      expect(headings(source)).to be_empty, source
+    end
+  end
+
+  it 'lets no code span cross a comment-only line (C2-B-138)' do
+    ["a `b\n%% c\nd`\n", "> a `b\n> %% c\n> d`\n", "- a `b\n  %% c\n  d`\n", "> a `b\n> %% c\nd`\n"].each do |source|
+      expect(scoped(source, 'Literal.String.Backtick')).to be_empty, source
+      expect(scoped(source, 'Comment')).to eq([' c']), source
+    end
+    expect(scoped("> a `b\n> c` `d\n> %% e\n> `f`\n", 'Literal.String.Backtick').join).to eq "b\n cf"
+  end
+
+  it 'reads a code span on below a quote only where its paragraph goes on' do
+    ["> a `b\n> c\n| t |\n", "> a `b\n> c\nd\n", "> a `b\nc\n%% x\nd`\n", "> a `b\n> c\n> ::: x\n> d`\n> :::\n", "> a `b\n\nc`\n"].each do |source|
+      expect(scoped(source, 'Literal.String.Backtick').join).not_to include('b'), source
+    end
+  end
+
+  it 'finds the caption of a quoted image below comments' do
+    expect(scoped("> ![a](b)\n> %% c\n> ^ cap\n", 'Generic.Subheading')).to eq ['cap']
+    expect(scoped("> ![a](b)\n> %% c\n> d\n> ^ e\n", 'Generic.Subheading')).to be_empty
+  end
+
+  it 'ends a definition list at three blank lines and at a region line' do
+    [":: t\n\n\n\n: d\n", ":: t\n\n\n%% c\n\n: d\n", ":: t\n%% #region r\n: d\n"].each do |source|
+      expect(scoped(source, 'Punctuation')).not_to include(':'), source
+    end
+    expect(scoped(":: t\n: *a\n::\tb*\n", 'Generic.Strong').join).to eq "a::\tb"
+  end
+
+  it 'counts the tab stops of a quoted heading from the start of the line' do
+    expect(headings(">   # a\n> \tb\n")).to eq ['a']
+    expect(headings(">   # a\n>    b\n").join).not_to eq 'a'
+    expect(headings("> # a\n> \tb\n").join).not_to eq 'a'
+  end
 end
