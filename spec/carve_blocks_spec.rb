@@ -371,7 +371,8 @@ RSpec.describe Rouge::Lexers::Carve do
   end
 
   it 'ends a definition list at three blank lines and at a region line' do
-    [":: t\n\n\n\n: d\n", ":: t\n\n\n%% c\n\n: d\n", ":: t\n%% #region r\n: d\n"].each do |source|
+    [":: t\n\n\n\n: d\n", ":: t\n\n\n%% c\n\n: d\n", ":: t\n%% #region r\n: d\n",
+     "> :: t\n> a\n> : d\n"].each do |source|
       expect(scoped(source, 'Punctuation')).not_to include(':'), source
     end
     expect(scoped(":: t\n: *a\n::\tb*\n", 'Generic.Strong').join).to eq "a::\tb"
@@ -381,5 +382,23 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(headings(">   # a\n> \tb\n")).to eq ['a']
     expect(headings(">   # a\n>    b\n").join).not_to eq 'a'
     expect(headings("> # a\n> \tb\n").join).not_to eq 'a'
+  end
+
+  it 'reads the next description below the last one' do
+    expect(scoped(":: t\n: a\n\n: b\n%% x\n: c\n\n%% y\n: d\n", 'Punctuation').count(':')).to eq 4
+    expect(scoped(":: t\n: a\n\n\n\n: b\n", 'Punctuation').count(':')).to eq 1
+    expect(scoped(":kbd[a `` `b]\n%% c\nd`` e\n", 'Name.Function')).not_to be_empty
+  end
+
+  it 'lexes many descriptions of one term in linear time' do
+    cost = lambda do |source|
+      start = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
+      lex(source)
+      Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - start
+    end
+    [": d\n", "%% x\n: d\n", "# h\n: d\n"].each do |unit|
+      small, large = [500, 4000].map { |count| cost.call(":: t\n#{unit * count}") }
+      expect(large).to be < 24 * small, unit
+    end
   end
 end

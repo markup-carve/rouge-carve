@@ -545,12 +545,13 @@ module Rouge
             # the scan from the last definition is short; the term scan runs once
             if (definition_before? || definition_term_before?) && !separator_below_term?
               groups Text, Punctuation
+              below = @current_stream.pos
               term = [@term_stream, @term_pos, @term_quote_depth]
               open_item(m[1], :description, kind: :description)
               # the next `: d` may still belong to the same term
               @term_stream, @term_pos, @term_quote_depth = term
               @def_stream = @current_stream
-              @def_pos = @last_host_pos
+              @def_pos = below
               @def_quote_depth = @term_quote_depth
             else
               groups Text, Text
@@ -1241,14 +1242,16 @@ module Rouge
 
       # Yield each +mark+ of +pattern+ and its last byte's position, outside escapes and code spans.
       def each_unhidden(text, pattern)
-        runs = nil
+        runs = comments = nil
         scanner = StringScanner.new(text, fixed_anchor: true)
         while scanner.scan_until(pattern)
           found = scanner.matched
           if found.start_with?('`')
             runs ||= backtick_runs(text)
             at = runs[found.length]&.bsearch { |hit| hit >= scanner.pos }
-            scanner.pos = at + found.length if at
+            comments ||= comment_lines(text)
+            comment = comments.bsearch { |hit| hit >= scanner.pos }
+            scanner.pos = at + found.length if at && (comment.nil? || at < comment)
           elsif (closing = HIDES[found])
             at = closer(closing, scanner.pos)
             scanner.pos = at + closing.length if at
@@ -1536,14 +1539,16 @@ module Rouge
         lines.pop
         if depth.positive?
           prefix = '> ' * depth
-          return false unless lines.all? { |line| line.empty? || "#{line} ".start_with?(prefix) }
+          return (@term_pos = nil) unless lines.all? { |line| line.empty? || "#{line} ".start_with?(prefix) }
 
           lines.map! { |line| line[prefix.length..] || '' }
         end
         # Comment lines and up to two blank ones (C2-B-052) may stand between a term
         # and its `: ` line.
         blank, other = lines.partition { |line| line.match?(/\A[ \t]*\z/) }
-        blank.length < 3 && other.all? { |line| line.match?(COMMENT_LINE) }
+        below = blank.length < 3 && other.all? { |line| line.match?(COMMENT_LINE) }
+        @term_pos = nil unless below
+        below
       end
 
       # A `:` left of the `::` column of every open term above it ends the
@@ -1598,21 +1603,22 @@ module Rouge
         lines.shift
         lines.pop
         prefix = '> ' * depth
-        blank = false
-        lines.all? do |line|
-          if line.empty? || line == prefix.rstrip
-            blank = true
-            next true
-          end
+        blanks = 0
+        below = lines.all? do |line|
+          next (blanks += 1) < 3 if line.empty? || line == prefix.rstrip
           next false unless line.start_with?(prefix)
 
           rest = line[prefix.length..]
+          next true if rest.match?(COMMENT_LINE)
           # a flush-left block after a blank line, or one that interrupts, ends it
-          next false if blank && rest.match?(/\A[^ \t]/)
+          next false if blanks.positive? && rest.match?(/\A[^ \t]/)
 
-          blank = false
+          blanks = 0
           !rest.match?(/\A(?:\#{1,6} +|:{3,}|> |\||::|`{3,}|~{3,}|(?:[-*_][ \t]*){3,}\z)/)
         end
+        # What ends the list here ends it for every later line too.
+        @def_pos = nil unless below
+        below
       end
 
       # The tokens of a cell marker and its braced alignment block, from a
