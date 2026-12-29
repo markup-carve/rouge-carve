@@ -6,6 +6,7 @@
 
 - A line below a quoted paragraph that lacks its quote marks is lexed as part of that paragraph, so `# N` there is no heading and emphasis, links and code spans run over both lines (#64).
 - A comment-only line ends an open `{>>`, `{#` or `{%`, and no longer keeps a `+` row or the caption of an image from the block above it (#64).
+- A blockquote with indented marks opens headings, tables and fences, and a definition line in a blockquote is text (#64).
 - A caption line that the item of its table, code block or quote does not own is text (#64).
 
 ## [0.2.1] - 2026-12-12

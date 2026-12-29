@@ -438,6 +438,36 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(lexer.lex("- > a\n").to_a.length + lexer.continue_lex("- b\n").count { |token, _| token.qualname == 'Punctuation' }).to eq 6
   end
 
+  it 'reads the blocks of a quote whose marks are indented' do
+    ["> # a\n  > b\n", "> :: a\n  > b\n", "  > # a\n> b\n"].each { |source| expect(headings(source)).to eq(['a']), source }
+    ["  > # a\n# b\n", "  > ***\n# b\n", "  > :: a\n# b\n", "  > | a |\n# b\n", "- a\n\n  > ```\n  > x\n  > ```\n# b\n"].each do |source|
+      expect(headings(source).last).to eq('b'), source
+    end
+    expect(scoped("> > a\n> ^ c\n  > b\n", 'Generic.Subheading')).to eq ['c']
+  end
+
+  it 'attaches a caption to the fence, not to a block of another item' do
+    ["> ```\n> x\n> ```\n> ^ c\n", "> ```ruby\n> x\n> ```\n> %% y\n> ^ c\n", "> > ```\n> > x\n> > ```\n> > ^ c\n",
+     "> - ```\n>   x\n>   ```\n>   ^ c\n", "> ```\n> x\n^ c\n"].each do |source|
+      expect(scoped(source, 'Generic.Subheading')).to eq(['c']), source
+    end
+    ["- > > a\n- > ^ b\n", "> | a |\n- > ^ b\n", "- > ![w](b)\n- > ^ W\n", "> - +\n^ c\n", ": ![w](b)\n%% w\n^ W\n", ": ![w](b)\n^ W\n"].each do |source|
+      expect(scoped(source, 'Generic.Subheading')).to be_empty, source
+    end
+  end
+
+  it 'reads a definition in a quote as text and the block that a quoted item attaches' do
+    ["> [a]: /u\n# h\n", "> *[a]: u\n# h\n", "> [^1]: a\n# h\n"].each { |source| expect(headings(source)).to be_empty, source }
+    expect(headings("> - +\n# b\n")).to eq ['b']
+    expect(scoped("> - +\n- a\n", 'Punctuation')).to eq %w[> - -]
+    expect(scoped("> - +\nx\n- a\n", 'Punctuation')).to eq %w[> -]
+    expect(scoped("- +\n> # a\n> b\n- c\n", 'Punctuation')).to eq %w[- > # > -]
+    expect(headings("  > # a\n>   b\n").join).to eq 'a   b'
+    lexer = described_class.new
+    lexer.lex("> {.x}\n").to_a
+    expect(lexer.continue_lex("# b\n").map { |token, _| token.qualname }).to include 'Generic.Heading'
+  end
+
   it 'reads inline markup over a line without its quote marks' do
     expect(lex("> *e\nf*\n")).to eq [
       %w[Punctuation >], ['Generic.Emph', ' '], %w[Punctuation *], ['Generic.Strong', 'e'], ['Text', "\n"], ['Generic.Strong', 'f'],
