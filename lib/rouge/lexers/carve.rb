@@ -884,9 +884,13 @@ module Rouge
         @quote_line_start = @quote_above = @marked_line = nil
         # What the last piece ended with holds for the first line of this one.
         length = @piece_length || 0
+        # An unfinished margin belongs to the line that goes on here.
+        length -= @unfinished.length if @unfinished.is_a?(String) && @unfinished.match?(/\A[ \t]+\z/)
         @text_above_piece = @text_above
         @row_end, @attached, @captionable, @lazy = [@row_end, @attached, @captionable, @lazy].map { |at| at && at - length }
         @quote_end = [@quote_end.first - length, *@quote_end.drop(1)] if @quote_end
+        # A quoted line that was cut ends where the rest of it does.
+        @quote_end[0] = str[/\A[^\r\n]*/].bytesize if @quote_end&.first&.zero?
         # The line that the last pieces left unfinished, or :content once it can
         # no longer end a fence.
         @line_so_far = @unfinished || ''
@@ -954,11 +958,11 @@ module Rouge
       end
 
       # Note where the +text+ of a paragraph in a blockquote ended, which +goes_on+
-      # below unless a line has ended it.
-      def end_quoted(text, goes_on)
+      # below unless a line has ended it, and may be +begun+ in an earlier piece.
+      def end_quoted(text, goes_on, begun)
         @lazy = @current_stream.pos if text.match?(/\S/)
-        # An attribute line waits for the block below it.
-        @open_text = :lazy if goes_on && @current_stream.match?(/\n?\z/) && !text.lstrip.match?(ATTRS_ONLY)
+        # An attribute line that starts the text waits for the block below it.
+        @open_text = :lazy if goes_on && @current_stream.match?(/\n?\z/) && (begun || !text.lstrip.match?(ATTRS_ONLY))
       end
 
       # Lex the text of a block in a blockquote with the lines below it that carry
@@ -968,6 +972,9 @@ module Rouge
       def lex_quoted(name, base, depth = quote_depth_on_line, goes_on: nil)
         ends = quoted_ends(name, depth)
         below = goes_on == :below
+        # A blank line, which the pattern below would take for the line end above it.
+        return if below && @current_stream.match?(/\n/)
+
         text = below ? +'' : @current_stream.scan(/[^\n]*/)
         # The rest of a block of one line.
         return lex_inline(text, base) unless goes_on || text.match?(/[^ \t]/)
@@ -1008,7 +1015,7 @@ module Rouge
         weave(marks, below) { lex_inline(text, base, lazy) }
         return unless paragraph
 
-        end_quoted(text, !ended)
+        end_quoted(text, !ended, goes_on)
         allow_caption(false) if image
       end
 
@@ -1690,8 +1697,9 @@ module Rouge
         # Left of the item above it is a new one, which goes on with no block.
         owned = takes_quote_caption?(at, depth - 1)
         @captionable = @row_end = @quote_above = nil unless owned
-        # A blockquote that starts here holds no div of the one before it.
-        unless @quote_above&.first == @quote_line_start - 1 && @quote_above[1] >= depth
+        # A blockquote that starts here holds no div of the one before it. Outside of an
+        # item a `+` between them is a line of the first one.
+        unless (@quote_above&.first == @quote_line_start - 1 && @quote_above[1] >= depth) || (attached_line? && @items.empty?)
           @divs.pop while @divs.any? && @divs.last.depth >= depth
         end
         if depth == 1 && !(owned && @quote_end&.first == @quote_line_start - 1)

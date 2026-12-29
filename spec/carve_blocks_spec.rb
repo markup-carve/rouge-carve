@@ -10,6 +10,13 @@ RSpec.describe Rouge::Lexers::Carve do
     tokens
   end
 
+  # The tokens of a document handed over in pieces, joined as #lex gives them.
+  def lex_pieces(pieces)
+    lexer = described_class.new
+    tokens = pieces.flat_map.with_index { |piece, index| (index.zero? ? lexer.lex(piece) : lexer.continue_lex(piece)).to_a }
+    tokens.slice_when { |one, two| one.first != two.first }.map { |run| [run.first.first.qualname, run.map(&:last).join] }
+  end
+
   def scoped(source, name)
     lex(source).select { |token, _| token == name }.map(&:last)
   end
@@ -542,11 +549,12 @@ RSpec.describe Rouge::Lexers::Carve do
 
   it 'reads on in a quoted paragraph whose next marked line comes in another piece' do
     ["> a\n> # N\n", "> a\nb\n> # N\n", "> > a\n> b\n> > - c\n", "- > a\n  > # N\n", "> ![w](b)\n> %% c\n> ^ cap\n",
-     "> a\n>\n> # N\n", "> a\nb\n> | t |\n"].each do |source|
-      lexer = described_class.new
-      pieces = source.lines.flat_map.with_index { |piece, index| (index.zero? ? lexer.lex(piece) : lexer.continue_lex(piece)).to_a }
-      joined = pieces.slice_when { |one, two| one.first != two.first }.map { |run| [run.first.first.qualname, run.map(&:last).join] }
-      expect(joined).to eq(lex(source)), source
+     "> a\n>\n> # N\n", "> a\nb\n> | t |\n", "> * * *\n> {.x}\n> ![w](b)\n> * * *\n"].each do |source|
+      expect(lex_pieces(source.lines)).to eq(lex(source)), source
+    end
+    [["> a\n", "\nb\n"], ["> a\n", "\n# b\n"], ["> a\r\n", "\r\n- b\r\n"], ["> ::: |\n>", " a\n> b\n# M\n"],
+     ["- > ::: |\n ", " > a\nb\n# M\n"]].each do |pieces|
+      expect(lex_pieces(pieces)).to eq(lex(pieces.join)), pieces.inspect
     end
   end
 
@@ -555,6 +563,7 @@ RSpec.describe Rouge::Lexers::Carve do
       expect(headings(source)).to be_empty, source
     end
     expect(headings("> ::: |\n> a\n>\n> b\n# M\n")).to eq ['M']
+    expect(headings("> ::: |\n> a\n+\n> b\n# M\n")).to eq ['M']
   end
 
   it 'takes only a region line, not a comment that names one, for the end of a table' do
