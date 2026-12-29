@@ -456,6 +456,21 @@ RSpec.describe Rouge::Lexers::Carve do
     end
   end
 
+  it 'keeps an item of a quote open around a nested quote' do
+    ["> - a\n>\n>   > q\n> - b\n", "> - # h\n>   > q\n> - b\n", "> - | a |\n>   > q\n> - b\n", "> > - a\n> >\n> >   > q\n> > - b\n"].each do |source|
+      expect(scoped(source, 'Punctuation').last).to eq('-'), source
+    end
+    expect(scoped("> :: t\n> : a\n>\n>   > q\n> : b\n", 'Punctuation').last).to eq ':'
+    ["> - a\n>\n>   > q\n> ^ c\n", "> - | a |\n  > ^ c\n", "> - > a\n  > ^ c\n", "> - > | a |\n> > ^ c\n"].each do |source|
+      expect(scoped(source, 'Generic.Subheading')).to be_empty, source
+    end
+    ["> > - | a |\n> %% z\n> ^ c\n", "> a\n>\n> > %% z\n> ^ c\n", "> a\n^ \tc\n", "> > a\n> ^ \tc\n", "> - | a |\n  >   ^ c\n"].each do |source|
+      expect(scoped(source, 'Generic.Subheading').map(&:strip)).to eq(['c']), source
+    end
+    expect(scoped("> - > a\n  > > b\n", 'Punctuation')).to eq %w[> - > >]
+    expect(scoped("> a\n+\n[w]: /x\n", 'Name.Label')).to be_empty
+  end
+
   it 'reads a definition in a quote as text and the block that a quoted item attaches' do
     ["> [a]: /u\n# h\n", "> *[a]: u\n# h\n", "> [^1]: a\n# h\n"].each { |source| expect(headings(source)).to be_empty, source }
     expect(headings("> - +\n# b\n")).to eq ['b']
