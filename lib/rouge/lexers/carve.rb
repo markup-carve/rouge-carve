@@ -100,7 +100,7 @@ module Rouge
         @patterns = {}
         @marked_line = @attached = @captionable = @caption_indent = @caption_depth = @quote_end = @lazy = nil
         @term_stream = @def_stream = nil
-        @term_pos = @def_pos = @quote_line_start = @quote_attached = @quote_above = @lazy_owners = nil
+        @term_pos = @def_pos = @quote_line_start = @quote_attached = @quote_above = @lazy_owners = @quoted_list = nil
       end
 
       # A leading margin. A byte order mark at the start of a document is not
@@ -1045,21 +1045,22 @@ module Rouge
           at = quoted_column(mark, line)
           owners = lazy_owners(at, count)
           # Right of the innermost marker it opens a nested list only as a first item.
-          owners.indent && (at > owners.indent ? first : owners.item)
+          owners.indent && (at > owners.indent ? first : owners.item && (first || owners.ordered || !@quote_attached))
         when DEFINITION then count.zero? && @items.first&.kind == :footnote
         end
       end
 
       # What a line at column +at+ behind +count+ marks may end: a +description+ at
-      # that column, a list +item+, and the column of the innermost marker.
-      Owners = Struct.new(:description, :item, :indent)
+      # that column, a list +item+, one of an +ordered+ list, and the column of the innermost marker.
+      Owners = Struct.new(:description, :item, :ordered, :indent)
 
       def lazy_owners(at, count)
         # Kept for one paragraph, over which no item opens or closes.
         @lazy_owners[[at, count]] ||= begin
           items = open_items(at, count)
           Owners.new(items.any? { |item| item.kind == :description && item.indent == at },
-                     items.any? { |item| item.kind == :item }, items.last&.indent)
+                     items.any? { |item| item.kind == :item },
+                     items.any? { |item| item.kind == :item && !item.bullet }, items.last&.indent)
         end
       end
 
@@ -1173,7 +1174,7 @@ module Rouge
         above = line_start_byte - 1
         @captionable = @current_stream.pos if @captionable == above
         quote = state?(:quotestart) ? @quote_above : @quote_end
-        @quote_end = [@current_stream.pos, *quote.drop(1)] if quote&.first == above && quote[1] >= quote_depth_on_line
+        @quote_end = [@current_stream.pos, *quote.drop(1)] if quote&.first == above && quote[1] >= quote_depth_on_line && !quote[2]
         return unless @row_end == above && quote_depth_on_line <= @row_depth
         return if @row_attached && @items.empty?
 
@@ -1502,7 +1503,7 @@ module Rouge
       # div. A div holds the items above index +items+; none below +floor+ closes
       # in it, since a div attached by a `+` is not indented. Its +outer+ is the
       # nearest div around it in fewer blockquotes.
-      Item = Struct.new(:indent, :depth, :kind, :attached, :content)
+      Item = Struct.new(:indent, :depth, :kind, :attached, :bullet, :content)
       Div = Struct.new(:kind, :items, :floor, :width, :depth, :outer)
       # Attributes glued to a marker do not move the content column.
       MARKER_ATTRS = /\A([^ {]+)#{ATTRS}/.freeze
@@ -1580,7 +1581,15 @@ module Rouge
         quote = state?(:quotestart) ? @quote_above : @quote_end
         return takes_quote_caption?(at, depth) if quote&.first == above && quote[1] > depth
 
-        @captionable == above && at > @caption_indent && depth == @caption_depth
+        return false unless @captionable == above && depth == @caption_depth
+
+        # Left of a list that a `+` attached in a quote it is the caption of the quote.
+        at > @caption_indent || in_quoted_list?
+      end
+
+      # Whether a list that a `+` attached in a blockquote is open.
+      def in_quoted_list?
+        @quoted_list && @items[@quoted_list.first].equal?(@quoted_list.last)
       end
 
       # Whether a line at column +at+ behind +count+ marks may caption the blockquote above.
@@ -1600,11 +1609,16 @@ module Rouge
         marker = @current_stream[0].sub(/\A#{MARGIN}/o, '')
         bullet = marker.match?(/\A[-*]/)
         marker = marker[run.rindex(/[^ ]/)..] + @current_stream.check(/ */)
+        # The next item of a list attached in a quote stays in it.
+        sibling = kind == :item && @marked_line != start && in_quoted_list? && below_text?
         close_items(line_columns(@current_stream.string.byteslice(start...@current_stream.pos))) unless @marked_line == start
         @marked_line = start
         depth = quote_depth_on_line
         columns = run.each_char.with_index(at).reject { |char, _| char == ' ' }.map(&:last)
-        columns.each_with_index { |column, nth| @items << Item.new(column, depth, kind, @attached == start, columns[nth + 1]) }
+        first = @items.length
+        quoted_list = (sibling && !in_quoted_list?) || (kind == :item && attached_in_quote?)
+        columns.each_with_index { |column, nth| @items << Item.new(column, depth, kind, @attached == start, bullet, columns[nth + 1]) }
+        @quoted_list = [first, @items[first]] if quoted_list
         @items.last.content = @items.last.indent + marker.sub(MARKER_ATTRS, '\1')[/\A[^ ]+ */].length
         return if kind == :item && attach_first(bullet)
         return open_block(text, quoted) unless @current_stream.match?(/ *#{ITEM_BLOCK}/o)
@@ -1633,8 +1647,10 @@ module Rouge
       def opener_column(margin)
         return column(margin) if state?(:block)
 
-        before = @current_stream.string.byteslice(line_start_byte...(@current_stream.pos - @current_stream.matched_size))
-        column(before + margin) - (quote_depth_on_line.positive? ? @quote_column - 2 : 0)
+        marked = quote_depth_on_line.positive?
+        from = marked ? @quote_mark_end : line_start_byte
+        before = @current_stream.string.byteslice(from...(@current_stream.pos - @current_stream.matched_size))
+        marked ? column(before + margin, @quote_column) - @quote_column + 1 : column(before + margin)
       end
 
       # The column of the first character on the line.
@@ -1643,11 +1659,12 @@ module Rouge
         column(@current_stream.string.byteslice(start...@current_stream.pos)[/\A[ \t]*/])
       end
 
-      # The column after +text+, where a tab reaches the next multiple of four.
-      def column(text)
-        return text.length unless text.include?("\t")
+      # The column after +text+ that starts at column +from+, where a tab reaches the
+      # next multiple of four.
+      def column(text, from = 0)
+        return from + text.length unless text.include?("\t")
 
-        text.each_char.inject(0) { |at, char| char == "\t" ? at + 4 - at % 4 : at + 1 }
+        text.each_char.inject(from) { |at, char| char == "\t" ? at + 4 - at % 4 : at + 1 }
       end
 
       def remember_host(kind)
@@ -1679,7 +1696,9 @@ module Rouge
           close_items([at, -1])
         end
         @quote_end = [line_end_byte, depth]
-        @quote_column = column(@current_stream.string.byteslice(@quote_line_start...@current_stream.pos)) + 1
+        from = depth > 1 ? @quote_mark_end : @quote_line_start
+        @quote_column = column(@current_stream.string.byteslice(from...@current_stream.pos), depth > 1 ? @quote_column : 0)
+        @quote_mark_end = @current_stream.pos
       end
 
       def line_start_byte
@@ -1929,8 +1948,8 @@ module Rouge
           @quote_line_start = line_start_byte
           @quote_end = [@current_stream.pos, depth]
         elsif depth.positive? && length
-          # The line that ends an unclosed fence stands below the quote.
-          @quote_end = [@current_stream.pos - 1, depth]
+          # The line that ends an unclosed fence stands below the quote, even a comment.
+          @quote_end = [@current_stream.pos - 1, depth, :open]
         end
         closing.any?
       end

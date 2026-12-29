@@ -485,6 +485,16 @@ RSpec.describe Rouge::Lexers::Carve do
       .to eq [['Text', "b\n"], %w[Punctuation >], ['Generic.Emph', ' # N'], ['Text', "\n"]]
   end
 
+  it 'gives a quote its caption below an attached list and no unclosed fence below a comment' do
+    expect(scoped("> b\n+\n- a\n\n- | t |\n^ c\n", 'Generic.Subheading')).to be_empty
+    ["> b\n+\n- | t |\n^ c\n", "> b\n+\n- a\n- | t |\n^ c\n", "> b\n+\n- a\n  | t |\n^ c\n", "> b\n+\n- ```\n  x\n  ```\n^ c\n"].each do |source|
+      expect(scoped(source, 'Generic.Subheading')).to eq(['c']), source
+    end
+    ["> ```\n> x\n%% z\n^ c\n", "> ```\n%% z\n^ c\n"].each { |source| expect(scoped(source, 'Generic.Subheading')).to be_empty, source }
+    expect(scoped("- a\n+\n> b\n2. c\n", 'Literal.Number.Integer')).to be_empty
+    expect(scoped("1. a\n+\n> b\n2. c\n", 'Literal.Number.Integer')).to eq %w[1. 2.]
+  end
+
   it 'reads a definition in a quote as text and the block that a quoted item attaches' do
     ["> [a]: /u\n# h\n", "> *[a]: u\n# h\n", "> [^1]: a\n# h\n"].each { |source| expect(headings(source)).to be_empty, source }
     expect(headings("> - +\n# b\n")).to eq ['b']
