@@ -553,7 +553,9 @@ RSpec.describe Rouge::Lexers::Carve do
       expect(lex_pieces(source.lines)).to eq(lex(source)), source
     end
     [["> a\n", "\nb\n"], ["> a\n", "\n# b\n"], ["> a\r\n", "\r\n- b\r\n"], ["> ::: |\n>", " a\n> b\n# M\n"],
-     ["- > ::: |\n ", " > a\nb\n# M\n"]].each do |pieces|
+     ["- > ::: |\n ", " > a\nb\n# M\n"], ["> ::: |\n", " ", " ", "> a\n# M\n"], ["> ![w](b)\n", "\n", " ", " ", "^ c\n"],
+     ["|t|\n", "\n", " ", " ", "^ c\n"], ["|t|\n", "\n", " ", "", "^ c\n"],
+     ["> a\n", " ", " ", "b\n", "> # N\n"], ["> a\n", " ", "\n", "# N\n"]].each do |pieces|
       expect(lex_pieces(pieces)).to eq(lex(pieces.join)), pieces.inspect
     end
   end

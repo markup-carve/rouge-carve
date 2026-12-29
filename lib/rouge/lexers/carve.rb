@@ -651,7 +651,13 @@ module Rouge
           name = @open_text
           @open_text = nil
           begun = @line_so_far == :content || @line_so_far.match?(/[^ \t]/)
-          next lex_lazy(begun) if name == :lazy
+          if name == :lazy
+            # A margin alone does not tell yet whether its line is blank.
+            next lex_lazy(begun) if begun || !(margin = @current_stream.scan(/[ \t]+\z/))
+
+            @open_text = name
+            next token Text, margin
+          end
 
           text = "\n" + @current_stream.string
           ended = text.match?(/\A#{text_end(name)}/) || (label_end(name) && text.match?(/\A#{label_end(name)}/))
@@ -885,7 +891,7 @@ module Rouge
         # What the last piece ended with holds for the first line of this one.
         length = @piece_length || 0
         # An unfinished margin belongs to the line that goes on here.
-        length -= @unfinished.length if @unfinished.is_a?(String) && @unfinished.match?(/\A[ \t]+\z/)
+        length -= [@unfinished.length, length].min if @unfinished.is_a?(String) && @unfinished.match?(/\A[ \t]+\z/)
         @text_above_piece = @text_above
         @row_end, @attached, @captionable, @lazy = [@row_end, @attached, @captionable, @lazy].map { |at| at && at - length }
         @quote_end = [@quote_end.first - length, *@quote_end.drop(1)] if @quote_end
