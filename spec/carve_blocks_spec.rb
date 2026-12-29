@@ -318,7 +318,7 @@ RSpec.describe Rouge::Lexers::Carve do
       %w[Punctuation >], ['Literal.String.Backtick', ' c'], %w[Punctuation `], ['Generic.Emph', ' d'], ['Text', "\n"]
     ]
     expect(code.call("> a `b\n> c\n")).to be_empty
-    expect(code.call("> a `b\nc` d\n")).to eq 'b'
+    expect(code.call("> a `b\nc` d\n")).to eq "b\nc"
   end
 
   it 'opens no heading or list inside a quoted paragraph' do
@@ -357,6 +357,97 @@ RSpec.describe Rouge::Lexers::Carve do
       expect(scoped(source, 'Comment')).to eq([' c']), source
     end
     expect(scoped("> a `b\n> c` `d\n> %% e\n> `f`\n", 'Literal.String.Backtick').join).to eq "b\n cf"
+  end
+
+  it 'closes no comment across a comment-only line (C2-B-138)' do
+    expect(lex("a {>> b\n%% c\nd <<}\n")).to eq [
+      ['Text', "a {>> b\n"], ['Comment.Preproc', '%%'], ['Comment', ' c'], ['Text', "\nd <<}\n"]
+    ]
+    ["a {# b\n%% c\nd #}\n", "a {% b\n  %% c\nd %}\n", "a {>> b\n%% c <<}\nd\n", "> a {# b\n> %% c\n> d #}\n"].each do |source|
+      expect(scoped(source, 'Comment').first).to start_with(' c'), source
+    end
+    expect(scoped("a {# b\nd #} e\n%% c\n", 'Comment')).to eq [" b\nd ", ' c']
+    expect(scoped(":x[a {# ]\n%% c\nd #}]\n", 'Name.Function')).to eq ['x', 'a {# ']
+  end
+
+  it 'continues a row and a caption below comment lines (C2-B-175, C2-B-137)' do
+    expect(lex("| a |\n%% c\n+ b |\n").last(5)).to eq [
+      ['Text', "\n"], %w[Operator +], ['Text', ' b '], %w[Punctuation |], ['Text', "\n"]
+    ]
+    ["| a |\n%% c\n%% d\n+ b |\n", "- | a |\n%% c\n  + b |\n", "> | a |\n> %% c\n> + b |\n", "> | a |\n%% c\n> + b |\n",
+     "- a\n+\n| x |\n%% c\n  + b |\n"].each do |source|
+      expect(scoped(source, 'Operator')).to include('+'), source
+      expect(scoped(source, 'Punctuation').last).to eq('|'), source
+    end
+    ["| a |\n%%%\nx\n%%%\n+ b |\n", "| a |\n%% c\n\n+ b |\n", "| a |\n- %% c\n+ b |\n", "| a |\n> %% c\n+ b |\n",
+     "| a |\n%% #region x\n+ b |\n", "> | a |\n> %% #region x\n> + b |\n", "- > | a |\n> + b |\n"].each do |source|
+      expect(scoped(source, 'Operator')).to be_empty, source
+    end
+    expect(scoped("- a\n+\n| x |\n%% c\n+ y |\n", 'Punctuation').count('|')).to eq 2
+
+    ["![a](b)\n%% c\n^ cap\n", "$$`x`\n%% c\n  %% d\n^ cap\n", "- ![a](b)\n%% c\n  ^ cap\n", "- a\n+\n![a](b)\n%% c\n^ cap\n"].each do |source|
+      expect(scoped(source, 'Generic.Subheading')).to eq(['cap']), source
+    end
+    ["![a](b)\n%% c\n\n^ cap\n", "![a](b)\n%% c\nd\n^ cap\n", "- ![a](b)\n%% c\n^ cap\n", "![a](b)\n%% #region x\n^ cap\n",
+     "- | a |\n- %% c\n  ^ cap\n", "- a\n+\n| x |\n%% c\n^ cap\n"].each do |source|
+      expect(scoped(source, 'Generic.Subheading')).to be_empty, source
+    end
+  end
+
+  it 'reads a caption only where the item of its block goes on' do
+    expect(lex("- | a |\n^ c\n").last).to eq ['Text', "\n^ c\n"]
+    ["- | a |\n^ c\n", "1. ```\n   x\n   ```\n^ c\n", "- - | a |\n  ^ c\n", "> - | a |\n> ^ c\n", "- > | a |\n^ c\n", "- > a\n^ c\n",
+     ":: t\n: | a |\n^ c\n", "- {{ a @code }}\n^ c\n", "- ::: figure\n  a\n  :::\n^ c\n", "- a\n+\n- | x |\n^ c\n", "> - ![a](b)\n> ^ c\n",
+     "- > | a |\n> ^ c\n", "| a |\n> ^ c\n"].each do |source|
+      expect(scoped(source, 'Generic.Subheading')).to be_empty, source
+    end
+    ["- | a |\n ^ c\n", "- - | a |\n    ^ c\n", "> - | a |\n>   ^ c\n", "> - | a |\n^ c\n", "- > a\n  ^ c\n", "> > a\n> ^ c\n",
+     "- a\n+\n| x |\n^ c\n", "- a\n+\n> b\n>\n> d\n^ c\n", "- a\n+\n::: x\n| a |\n^ c\n:::\n", "- a\n+\n::: figure\nx\n:::\n^ c\n",
+     "- a\n\n| x |\n^ c\n"].each do |source|
+      expect(scoped(source, 'Generic.Subheading')).to eq(['c']), source
+    end
+  end
+
+  it 'reads a line without its quote marks as text of the quoted paragraph (C2-B-024)' do
+    expect(lex("> a\n# N\n")).to eq [%w[Punctuation >], ['Generic.Emph', ' a'], ['Text', "\n# N\n"]]
+    ["> a\n%% c\n# N\n", "> > a\n> # N\n", "- > a\n  # N\n", "> - a\n# N\n", "> a\n{.x}\n# N\n", "> ![a](b)\n# N\n", "> : a\n# N\n",
+     "> a\n# N\n  more\n> # M\n", "> a\n:: t\n", "  > a\nb\n> # N\n"].each do |source|
+      expect(headings(source)).to be_empty, source
+    end
+    ["> a\n>\n# N\n", "> a\n\n# N\n", "> | a |\n# N\n", "> ::: |\n> a\n# N\n", "> a\n+\n# N\n", "> a\n%%%\nx\n%%%\n# N\n", "> :: t\n# N\n"].each do |source|
+      expect(headings(source).last).to eq('N'), source
+    end
+    lexer = described_class.new
+    tokens = ["> a\n", "# N\n", "\n", "# M\n"].flat_map.with_index { |piece, index| (index.zero? ? lexer.lex(piece) : lexer.continue_lex(piece)).to_a }
+    expect(tokens.select { |token, _| token.qualname == 'Generic.Heading' }.map(&:last)).to eq ['M']
+  end
+
+  it 'ends a quoted paragraph at a list, a term or a definition around the quote' do
+    marks = ->(source) { lex(source).select { |name, _| %w[Punctuation Literal.Number.Integer].include?(name) }.map(&:last).drop(1) }
+    {
+      "- > a\n- b\n" => %w[> -], "- > a\n  - b\n" => %w[> -], "- > a\n2. b\n" => %w[> 2.], ":: t\n: > a\n: b\n" => %w[: > :],
+      ":: t\n: > a\n:: b\n" => %w[: > ::], "- ::: x\n  > b\n- c\n" => %w[::: > -], "[^1]: > a\n[^2]: b\n" => ['1', ']:', '>', '[^', ']:'].drop(1),
+      "- > ::: x\n  > a\n- b\n" => %w[> ::: > -]
+    }.each { |source, expected| expect(marks.call(source)).to eq(expected), source }
+    {
+      "> a\n- b\n" => [], "> - a\n- b\n" => %w[-], "- > a\n  2. b\n" => %w[>], "- > a\n-\n" => %w[>], ":: t\n: > a\n- b\n" => %w[: >],
+      ":: t\n: > a\n  : b\n" => %w[: >], "- a\n\n  ::: x\n  > b\n  - c\n" => %w[::: >], "- > a\n[^2]: b\n" => %w[> [^ ]],
+      "- a\n+\n::: x\n> b\n- c\n:::\n" => %w[::: > :::]
+    }.each { |source, expected| expect(marks.call(source)).to eq(expected), source }
+    lexer = described_class.new
+    expect(lexer.lex("- > a\n").to_a.length + lexer.continue_lex("- b\n").count { |token, _| token.qualname == 'Punctuation' }).to eq 6
+  end
+
+  it 'reads inline markup over a line without its quote marks' do
+    expect(lex("> *e\nf*\n")).to eq [
+      %w[Punctuation >], ['Generic.Emph', ' '], %w[Punctuation *], ['Generic.Strong', 'e'], ['Text', "\n"], ['Generic.Strong', 'f'],
+      %w[Punctuation *], ['Text', "\n"]
+    ]
+    {
+      "> *e\n%% c\nf*\n" => 'ef', "> > *e\n> f*\n" => 'e f', "> *e\nf\n> g* h\n" => 'ef g', "> - *e\nf*\n" => 'ef', "- > *e\n  f*\n" => 'e  f',
+      "> *e\n\nf*\n" => '', "> *e\n^ f*\n" => '', "> # *e\nf*\n" => '', "> *e\n| f* |\n" => ''
+    }.each { |source, text| expect(scoped(source, 'Generic.Strong').join).to eq(text), source }
+    expect(lex("> a\r\n*b\r\nc*\r\n").map(&:last).join).to eq "> a\r\n*b\r\nc*\r\n"
   end
 
   it 'reads a code span on below a quote only where its paragraph goes on' do

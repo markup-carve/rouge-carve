@@ -23,6 +23,17 @@ RSpec.describe Rouge::Lexers::Carve do
     end
   end
 
+  {
+    'lines below a quote' => ["> a\n", "# b\n"], 'comments below a quote' => ["> a\n", "%% b\n"], 'plus lines below a quote' => ["> a\n", "+ b\n"],
+    'markers below deep lists' => ["#{'- ' * 200}> a\n", "#{' ' * 400}2. b\n"], 'comments below a row' => ["| a |\n", "%% b\n"],
+    'comments in an open comment' => ["a ", "{# b\n%% c\n"], 'captions below comments' => ['', "![a](b)\n%% c\n"], 'quoted divs' => ['', "> ::: x\n> a\n- b\n\n"]
+  }.each do |name, (head, unit)|
+    it "lexes #{name} in linear time" do
+      small, large = [500, 4_000].map { |count| cpu_seconds(head + unit * count) }
+      expect(large).to be < [small, 0.01].max * 20
+    end
+  end
+
   it 'keeps a `<` out of an autolink body (C2-I-122, C2-I-123)' do
     tokens = described_class.new.lex("a <b <https://x.y> c <d<e@f.gh>\n").map { |t, v| [t.qualname, v] }
     expect(tokens).to include(['Name.Tag', 'https://x.y'], ['Name.Tag', 'e@f.gh'])
