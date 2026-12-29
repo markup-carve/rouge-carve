@@ -337,7 +337,7 @@ module Rouge
           end
           rule %r/#{bol}(#{MARGIN})(%%)([^\n]*)$/ do |m|
             groups Text, Comment::Preproc, Comment
-            keep_above_comment unless @marked_line == line_start_byte || m[0].match?(/#{REGION}/o)
+            keep_above_comment if @marked_line != line_start_byte && m[0].match?(COMMENT_LINE)
             leave_marker
           end
 
@@ -651,11 +651,8 @@ module Rouge
           name = @open_text
           @open_text = nil
           begun = @line_so_far == :content || @line_so_far.match?(/[^ \t]/)
-          if name == :lazy
-            @lazy_owners = {}
-            lex_lazy if begun || lazy_line?(@current_stream.check(/[^\n]*/))
-            next
-          end
+          next lex_lazy(begun) if name == :lazy
+
           text = "\n" + @current_stream.string
           ended = text.match?(/\A#{text_end(name)}/) || (label_end(name) && text.match?(/\A#{label_end(name)}/))
           lex_text(name) if begun || !ended
@@ -951,8 +948,9 @@ module Rouge
 
       # Lex text that goes on with a quoted paragraph from above which it was cut:
       # by the end of a piece of the document, or by a line that ends none after all.
-      def lex_lazy
-        lex_quoted(:quoteline, TEXTS.fetch(:quoteline).last, @quote_end ? @quote_end[1] : 1, goes_on: true)
+      # A line that has not +begun+ yet may still end the paragraph.
+      def lex_lazy(begun = true)
+        lex_quoted(:quoteline, TEXTS.fetch(:quoteline).last, @quote_end ? @quote_end[1] : 1, goes_on: begun ? :line : :below)
       end
 
       # Note where the +text+ of a paragraph in a blockquote ended, which +goes_on+
@@ -965,21 +963,23 @@ module Rouge
 
       # Lex the text of a block in a blockquote with the lines below it that carry
       # the same marks, and for a paragraph also those that lack some (C2-B-024).
-      # The marks are no part of the text. One that +goes_on+ starts with such a line.
-      def lex_quoted(name, base, depth = quote_depth_on_line, goes_on: false)
+      # The marks are no part of the text. One that +goes_on+ from above starts within
+      # such a :line, or :below the last line of the piece before.
+      def lex_quoted(name, base, depth = quote_depth_on_line, goes_on: nil)
         ends = quoted_ends(name, depth)
-        text = @current_stream.scan(/[^\n]*/)
+        below = goes_on == :below
+        text = below ? +'' : @current_stream.scan(/[^\n]*/)
         # The rest of a block of one line.
         return lex_inline(text, base) unless goes_on || text.match?(/[^ \t]/)
 
         paragraph = label_end(name).nil?
         @lazy_owners = {}
-        image = !goes_on && text.match?(/\A#{IMAGE_LINE}/o)
+        image = goes_on ? below && @captionable == line_start_byte - 1 : text.match?(/\A#{IMAGE_LINE}/o)
         marks = []
-        lazy = goes_on ? { 0 => true } : {}
+        lazy = goes_on == :line ? { 0 => true } : {}
         ended = false
-        below = @patterns[[:quoted, depth]] ||= /\n((?:[ \t]*>(?= |$)){0,#{depth}})([^\n]*)/
-        while !@current_stream.match?(/\n?\z/) && @current_stream.check(below)
+        marked = @patterns[[:quoted, depth]] ||= /\n?((?:[ \t]*>(?= |$)){0,#{depth}})([^\n]*)/
+        while !@current_stream.match?(/\n?\z/) && @current_stream.check(marked)
           mark = @current_stream[1]
           line = @current_stream[2]
           size = @current_stream.matched_size
@@ -989,19 +989,23 @@ module Rouge
           end
           missing = depth - mark.count('>')
           break if (ended = missing.zero? ? ends.any? { |test| test.call(mark, line) } : !paragraph || lazy_ends?(mark, line, depth))
-          break if image && missing.zero? && line.match?(/\A[ \t]*\^[ \t]/) && quoted_column(mark, line) > caption_floor
+          break if image && missing.zero? && line.match?(/\A[ \t]*\^[ \t]/) && quoted_column(mark, line) > caption_floor(depth: depth)
 
           image &&= line.match?(COMMENT_LINE)
           @current_stream.pos += size
           marks << mark.scan(/[ \t]+|>/).map { |part| [part == '>' ? Punctuation : Text, part] }
-          lazy[marks.length] = true if mark.empty?
-          text << "\n" << line
+          first = below && marks.one?
+          lazy[below ? marks.length - 1 : marks.length] = true if mark.empty?
+          text << "\n" unless first
+          text << line
         end
+        return if below && marks.empty?
+
         if goes_on || marks.any?
           @quote_line_start = line_start_byte
           @quote_end = [@current_stream.pos, depth]
         end
-        weave(marks, false) { lex_inline(text, base, lazy) }
+        weave(marks, below) { lex_inline(text, base, lazy) }
         return unless paragraph
 
         end_quoted(text, !ended)
@@ -1021,12 +1025,6 @@ module Rouge
           length = mark.index('>', length) + 1
         end
         mark.length
-      end
-
-      # Whether +line+, the first of a piece or the one below, goes on with the
-      # quoted paragraph above it and has no quote mark, which is read as one.
-      def lazy_line?(line)
-        !line.match?(/\A[ \t]*>(?: |\z)/) && !lazy_ends?('', line, @quote_end ? @quote_end[1] : 1)
       end
 
       # Whether a line that lacks some marks of its paragraph's +depth+ blockquotes
@@ -1156,9 +1154,10 @@ module Rouge
         @attached == line_start_byte && @marked_line != @attached
       end
 
-      # The column that the caption of a block in the open items is indented past.
-      def caption_floor(from = floor, length = @items.length)
-        length > from ? @items[length - 1].indent : -1
+      # The column that the caption of a block in the open items is indented past. An
+      # item around the blockquote owns it whole, whatever the column in it.
+      def caption_floor(from = floor, depth: quote_depth_on_line)
+        @items.length > from && @items.last.depth >= depth ? @items.last.indent : -1
       end
 
       # Let a caption stand below the block that ends here, which a `+` may have +attached+.
@@ -1691,6 +1690,10 @@ module Rouge
         # Left of the item above it is a new one, which goes on with no block.
         owned = takes_quote_caption?(at, depth - 1)
         @captionable = @row_end = @quote_above = nil unless owned
+        # A blockquote that starts here holds no div of the one before it.
+        unless @quote_above&.first == @quote_line_start - 1 && @quote_above[1] >= depth
+          @divs.pop while @divs.any? && @divs.last.depth >= depth
+        end
         if depth == 1 && !(owned && @quote_end&.first == @quote_line_start - 1)
           @quote_attached = attached_line?
           close_items([at, -1])
@@ -1886,17 +1889,25 @@ module Rouge
         depth = quote_depth_on_line
         line_start = line_start_byte
         enter_block
-        prefix = depth.positive? ? "(?:[ \\t]*>(?=[ \\t]|$)){#{depth}}[ \\t]?" : ''
+        prefix = quote_marks(depth)
         ends = ["(#{prefix})([ \\t]*)(#{closer})([ \\t]*)$"]
         attached_ends = /^#{ends.first}/ if depth.zero? && takes_attached?(line_start)
         owners = @attached == line_start ? [] : @items.drop(floor)
         inner = owners.last if owners.last&.depth == depth
-        outer = owners.reverse_each.find { |item| item.depth.zero? } if depth.positive? && !@quote_attached
+        # An item in fewer quotes owns the next quote mark, not the text behind the last one.
+        around = owners.select { |item| item.depth < depth && !(item.depth.zero? && @quote_attached) }
         ends.unshift("(?=#{prefix}#{indent_up_to(inner.indent - (depth.positive? ? 2 : 0))}[^ \\t\\n])") if inner
-        ends.unshift("(?=#{indent_up_to(outer.indent)}[^ \\t\\n])") if outer
+        around.group_by(&:depth).each_value do |(*, item)|
+          ends.unshift("(?=#{quote_marks(item.depth)}#{indent_up_to(item.indent - (item.depth.positive? ? 2 : 0))}[^ \\t\\n])")
+        end
         ends.unshift("(?!#{prefix})") if depth.positive?
         read_fence(ends: /^(?:#{ends.join('|')})/, attached_ends: attached_ends, prefix: prefix,
                    tokens: [line_end_token, *closer_tokens], depth: depth, block: block)
+      end
+
+      # A pattern for the marks of +depth+ blockquotes and a space behind them.
+      def quote_marks(depth)
+        depth.positive? ? "(?:[ \\t]*>(?=[ \\t]|$)){#{depth}}[ \\t]?" : ''
       end
 
       # Whether the fence opened on this line goes on below a `+` that attaches to its

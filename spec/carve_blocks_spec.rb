@@ -525,6 +525,43 @@ RSpec.describe Rouge::Lexers::Carve do
     end
   end
 
+  it 'ends the fence of a nested quote where the item around that quote ends (C2-B-025)' do
+    ["> - > ```\n> > | x |\n> > ^ cap\n", "> > - > ```\n> > > | x |\n> > > ^ cap\n"].each do |source|
+      expect(scoped(source, 'Generic.Subheading')).to eq(['cap']), source
+      expect(scoped(source, 'Literal.String.Backtick').join).not_to include('x'), source
+    end
+    expect(scoped("> - > ```\n>   > | x |\n>   > ```\n", 'Literal.String.Backtick').join).to include '| x |'
+  end
+
+  it 'counts a caption in a quote from its marks, not from the item that holds the quote' do
+    ["- - a\n+\n> b\n> | t |\n> ^ cap\n", "- - a\n+\n> ![w](b)\n> ^ cap\n", "- - a\n+\n> ```\n> x\n> ```\n> ^ cap\n",
+     "- - a\n+\n> | t |\n> %% c\n> ^ cap\n"].each do |source|
+      expect(scoped(source, 'Generic.Subheading')).to eq(['cap']), source
+    end
+  end
+
+  it 'reads on in a quoted paragraph whose next marked line comes in another piece' do
+    ["> a\n> # N\n", "> a\nb\n> # N\n", "> > a\n> b\n> > - c\n", "- > a\n  > # N\n", "> ![w](b)\n> %% c\n> ^ cap\n",
+     "> a\n>\n> # N\n", "> a\nb\n> | t |\n"].each do |source|
+      lexer = described_class.new
+      pieces = source.lines.flat_map.with_index { |piece, index| (index.zero? ? lexer.lex(piece) : lexer.continue_lex(piece)).to_a }
+      joined = pieces.slice_when { |one, two| one.first != two.first }.map { |run| [run.first.first.qualname, run.map(&:last).join] }
+      expect(joined).to eq(lex(source)), source
+    end
+  end
+
+  it 'closes a line block with the quote that holds it' do
+    ["> ::: |\n> a\n\n> b\nc\n# M\n", "> > ::: |\n> > a\n>\n> > b\nc\n# M\n"].each do |source|
+      expect(headings(source)).to be_empty, source
+    end
+    expect(headings("> ::: |\n> a\n>\n> b\n# M\n")).to eq ['M']
+  end
+
+  it 'takes only a region line, not a comment that names one, for the end of a table' do
+    expect(scoped("| a |\n%% note %% #region title\n^ cap\n", 'Generic.Subheading')).to eq ['cap']
+    expect(scoped("| a |\n%% #region title\n^ cap\n", 'Generic.Subheading')).to be_empty
+  end
+
   it 'finds the caption of a quoted image below comments' do
     expect(scoped("> ![a](b)\n> %% c\n> ^ cap\n", 'Generic.Subheading')).to eq ['cap']
     expect(scoped("> ![a](b)\n> %% c\n> d\n> ^ e\n", 'Generic.Subheading')).to be_empty
