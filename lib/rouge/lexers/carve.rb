@@ -952,15 +952,7 @@ module Rouge
       # Lex text that goes on with a quoted paragraph from above which it was cut:
       # by the end of a piece of the document, or by a line that ends none after all.
       def lex_lazy
-        @lazy_owners = {}
-        text = @current_stream.scan(/[^\n]*/)
-        while (line = @current_stream.check(/\n[^\n]*/)) && lazy_line?(line[1..-1])
-          @current_stream.pos += line.bytesize
-          text << line
-        end
-        lex_inline(text, Text)
-        @quote_end = [@current_stream.pos, *(@quote_end&.drop(1) || [1])]
-        end_quoted(text, true)
+        lex_quoted(:quoteline, TEXTS.fetch(:quoteline).last, @quote_end ? @quote_end[1] : 1, goes_on: true)
       end
 
       # Note where the +text+ of a paragraph in a blockquote ended, which +goes_on+
@@ -973,19 +965,18 @@ module Rouge
 
       # Lex the text of a block in a blockquote with the lines below it that carry
       # the same marks, and for a paragraph also those that lack some (C2-B-024).
-      # The marks are no part of the text.
-      def lex_quoted(name, base)
-        depth = quote_depth_on_line
-        ends = quoted_ends(name)
+      # The marks are no part of the text. One that +goes_on+ starts with such a line.
+      def lex_quoted(name, base, depth = quote_depth_on_line, goes_on: false)
+        ends = quoted_ends(name, depth)
         text = @current_stream.scan(/[^\n]*/)
         # The rest of a block of one line.
-        return lex_inline(text, base) unless text.match?(/[^ \t]/)
+        return lex_inline(text, base) unless goes_on || text.match?(/[^ \t]/)
 
         paragraph = label_end(name).nil?
         @lazy_owners = {}
-        image = text.match?(/\A#{IMAGE_LINE}/o)
+        image = !goes_on && text.match?(/\A#{IMAGE_LINE}/o)
         marks = []
-        lazy = {}
+        lazy = goes_on ? { 0 => true } : {}
         ended = false
         below = @patterns[[:quoted, depth]] ||= /\n((?:[ \t]*>(?= |$)){0,#{depth}})([^\n]*)/
         while !@current_stream.match?(/\n?\z/) && @current_stream.check(below)
@@ -1006,7 +997,7 @@ module Rouge
           lazy[marks.length] = true if mark.empty?
           text << "\n" << line
         end
-        if marks.any?
+        if goes_on || marks.any?
           @quote_line_start = line_start_byte
           @quote_end = [@current_stream.pos, depth]
         end
@@ -1072,15 +1063,15 @@ module Rouge
         end
       end
 
-      # The items around +count+ blockquotes that a line at column +at+ may
-      # belong to or end: in a div that owns the line, those opened in it.
+      # The items in +count+ blockquotes that a line at column +at+ may belong to
+      # or end: in a div that owns the line, those opened in it.
       def open_items(at, count)
         items = @items.first(items_around(count))
         owned = [floor, (items.rindex { |item| item.indent < at } || -1) + 1].max
         inside = (@divs.bsearch_index { |div| div.items > owned } || @divs.length) - 1
         div = @divs[inside] unless inside.negative?
         div = div.outer while div && div.depth > count
-        items.drop(div ? div.items : 0)
+        items.drop([div ? div.items : 0, count.zero? ? 0 : items_around(count - 1)].max)
       end
 
       # The number of open items that stand in at most +count+ blockquotes.
@@ -1090,13 +1081,13 @@ module Rouge
 
       # The tests for a line that ends quoted text, as the block that it belongs to
       # ends outside of a quote. A line is given as its quote marks and the rest.
-      def quoted_ends(name)
+      def quoted_ends(name, depth)
         interrupts = lambda { |pattern| ->(_, line) { "\n#{line}".match?(pattern) } }
         if (inner_end = label_end(name))
           indent = @label_indent
           return [->(mark, line) { line.match?(/\A[ \t]*\z/) || quoted_column(mark, line) <= indent }, interrupts.call(inner_end)]
         end
-        item = @items.last if @items.last&.depth == quote_depth_on_line
+        item = @items.last if @items.last&.depth == depth
         kind = if item.nil? then :paragraph
                elsif @marked_line == line_start_byte then item.kind == :description ? :description : :listitem
                else in_item? ? :itemtext : :indented
@@ -1202,7 +1193,7 @@ module Rouge
       # The +lazy+ lines of the text, by number, have no quote mark, so their plain
       # characters are Text.
       def lex_inline(text, base, lazy = nil)
-        return token(base, text) if text.match?(PLAIN_LINE)
+        return token(base, text) if text.match?(PLAIN_LINE) && !lazy&.key?(0)
 
         outer = [@current_stream, @output_stream, @content]
         tokens = []
@@ -1495,6 +1486,7 @@ module Rouge
       def enter_block(upto = @current_stream.pos)
         start = line_start_byte
         if @items.any? && @marked_line != start
+          upto += @current_stream.match?(/[ \t]*/) if upto == @current_stream.pos
           close_items(line_columns(@current_stream.string.byteslice(start...upto)))
         end
         leave_marker
@@ -1880,7 +1872,7 @@ module Rouge
         attached_ends = /^#{ends.first}/ if depth.zero? && takes_attached?(line_start)
         owners = @attached == line_start ? [] : @items.drop(floor)
         inner = owners.last if owners.last&.depth == depth
-        outer = owners.reverse_each.find { |item| item.depth.zero? } if depth.positive?
+        outer = owners.reverse_each.find { |item| item.depth.zero? } if depth.positive? && !@quote_attached
         ends.unshift("(?=#{prefix}#{indent_up_to(inner.indent - (depth.positive? ? 2 : 0))}[^ \\t\\n])") if inner
         ends.unshift("(?=#{indent_up_to(outer.indent)}[^ \\t\\n])") if outer
         ends.unshift("(?!#{prefix})") if depth.positive?

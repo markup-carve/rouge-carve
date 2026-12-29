@@ -471,6 +471,20 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(scoped("> a\n+\n[w]: /x\n", 'Name.Label')).to be_empty
   end
 
+  it 'keeps the blocks of an attached quote and of a quoted item apart' do
+    ["- a\n+\n> b\n>\n> ```\n> x\n> ```\n", "- a\n+\n> # T\n> ```\n> x\n> ```\n", "- a\n+\n> - b\n>   ```\n>   x\n>   ```\n"].each do |source|
+      expect(scoped(source, 'Literal.String.Backtick').join).to include('x'), source
+    end
+    ["- > > a\n  > - b\n", "1. > > a\n   > - b\n"].each { |source| expect(scoped(source, 'Punctuation').last).to eq('>'), source }
+    ["> - a\n>\n>   : b\n> - c\n", "> - a\n>\n>   b\n> - c\n", "> - a\n>\n>   [r]: /u\n> - b\n", "> - - | a |\n>   ^ b\n> - c\n"].each do |source|
+      expect(scoped(source, 'Punctuation').last).to eq('-'), source
+    end
+    lexer = described_class.new
+    lexer.lex("> a\n").to_a
+    expect(lexer.continue_lex("b\n> # N\n").map { |token, value| [token.qualname, value] })
+      .to eq [['Text', "b\n"], %w[Punctuation >], ['Generic.Emph', ' # N'], ['Text', "\n"]]
+  end
+
   it 'reads a definition in a quote as text and the block that a quoted item attaches' do
     ["> [a]: /u\n# h\n", "> *[a]: u\n# h\n", "> [^1]: a\n# h\n"].each { |source| expect(headings(source)).to be_empty, source }
     expect(headings("> - +\n# b\n")).to eq ['b']
