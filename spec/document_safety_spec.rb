@@ -65,4 +65,10 @@ RSpec.describe Rouge::Lexers::Carve do
       expect(described_class.new.lex(source).map { |_, value| value }.join).to eq source
     end
   end
+
+  it 'closes a very long fence at a run of its own length only' do
+    source = "#{'`' * 100_001}\n#{'`' * 100_000}\n#{'`' * 100_001}\n# a\n"
+    tokens = described_class.new.lex(source).map { |token, value| [token.qualname, value.length] }
+    expect(tokens).to include ['Literal.String.Backtick', 100_001], ['Generic.Heading', 1]
+  end
 end

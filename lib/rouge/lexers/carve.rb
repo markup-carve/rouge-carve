@@ -98,7 +98,7 @@ module Rouge
         @items = []
         @divs = []
         @patterns = {}
-        @stanza_start = @in_stanza = nil
+        @stanza_start = @in_stanza = @stanza_open = nil
         @marked_line = @attached = @span_table = @table_attrs = @captionable = @caption_indent = @caption_depth = @quote_end = @lazy = nil
         @term_stream = @def_stream = nil
         @term_pos = @def_pos = @quote_line_start = @quote_attached = @quote_above = @lazy_owners = @quoted_list = nil
@@ -466,8 +466,7 @@ module Rouge
             remember_host(:quote)
             if stanza_line?
               leave_marker
-              lex_stanza_line(TEXTS.fetch(:quoteline).last)
-              @lazy = @current_stream.pos
+              lex_quoted_stanza
             elsif state?(:itemstart)
               goto :quotestart
             elsif !state?(:quotestart)
@@ -573,7 +572,7 @@ module Rouge
         end
         # A `+` that continues the item or blockquote above it, as an operator.
         rule %r/^(?=\+#{ATTACHES})/ do
-          if @stanza_start == line_start_byte - 1
+          if @stanza_start == line_start_byte - 1 && stanza_takes_plus?
             token Operator, @current_stream.scan(/\+/)
             @divs.last.floor = @items.length
             next lex_stanzas
@@ -674,7 +673,7 @@ module Rouge
             read_fence(**@open_fence)
             next if @open_fence || @divs.last&.kind != '|' || quote_depth_on_line.positive? || @divs.last.depth.positive?
 
-            next lex_stanzas(at_line_start: @current_stream.pos == line_start_byte)
+            next lex_stanzas(@stanza_open, at_line_start: @current_stream.pos == line_start_byte)
           end
 
           name = @open_text
@@ -688,8 +687,8 @@ module Rouge
             next token Text, margin
           end
           if name == :stanza
-            lex_stanza_line if begun
-            next lex_stanzas(begun || @text_above_piece, at_line_start: !begun)
+            @stanza_open = true if begun && lex_stanza_line
+            next lex_stanzas(@stanza_open, at_line_start: !begun)
           end
 
           text = "\n" + @current_stream.string
@@ -762,11 +761,11 @@ module Rouge
 
         # A trailing comment runs to end of line, from the start of the content or
         # from behind whitespace (C2-I-023).
-        rule %r/(?<![^#{SPACE}])(%%)([^\n]*)/ do |m|
-          next groups(Comment::Preproc, Comment) unless @in_stanza
+        rule %r/(?<![^#{SPACE}])%%/ do
+          next plain if @in_stanza
 
-          @current_stream.pos -= m[2].bytesize
-          plain m[1]
+          token Comment::Preproc
+          token Comment, @current_stream.scan(/[^\n]*/)
         end
 
         # Verbatim families first: nothing inside them is markup. Literal text and
@@ -1023,7 +1022,8 @@ module Rouge
       def lex_stanzas(stanza = false, at_line_start: false)
         div = @divs.last
         # What a `+` attached is not indented.
-        indent = div.floor < div.items ? @items[div.items - 1].indent : -1
+        indent = stanza_item(div)&.indent || -1
+        @lazy_owners = {}
         while (line_end = @current_stream.scan(/(?:[ \t]*\n)+/)) || at_line_start
           token Text, line_end if line_end
           stanza &&= line_end.to_s.count("\n") <= (at_line_start ? 0 : 1)
@@ -1034,21 +1034,20 @@ module Rouge
             scan_groups [Text, Punctuation, Text], /([ \t]*)(:+)([ \t]*)/
             return close_div
           end
-          return unless owned || (stanza && lazy_in_stanza?(line))
+          return unless owned || (stanza && lazy_in_stanza?('', line, 0))
 
           if owned && line.match?(/\A[ \t]*%{3}/)
             scan_groups [Text, Comment::Preproc, Comment], /([ \t]*)(%+)([^\n]*)/
             lex_comment_block(line[/%+/])
+            @stanza_open = stanza
             return if @open_fence
 
             at_line_start = @current_stream.pos == line_start_byte
-          elsif !owned && line.match?(COMMENT_LINE)
-            scan_groups [Text, Comment::Preproc, Comment], /([ \t]*)(%%)([^\n]*)/
           else
-            lex_stanza_line
-            stanza = true
+            stanza = true if lex_stanza_line(hides_comment: !owned)
           end
         end
+        @stanza_open = stanza
         @open_text = :stanza if @current_stream.eos?
       end
 
@@ -1062,9 +1061,24 @@ module Rouge
         (run = line[/\A[ \t]*(:+)[ \t]*\z/, 1]) && run.length >= width
       end
 
-      # Whether an open stanza takes a line that the item around it does not own (C2-B-024).
-      def lazy_in_stanza?(line)
-        !"\n#{line}".match?(TEXTS.fetch(:indented).first) && !line.match?(/\A[ \t]*>(?= |\z)|#{STANZA_END}/o)
+      # The item that must own the lines of +div+, unless a `+` attached them.
+      def stanza_item(div)
+        @items[div.items - 1] if div.floor < div.items
+      end
+
+      # A `+` needs a list item or a blockquote as its host (C2-B-242).
+      def stanza_takes_plus?
+        div = @divs.last
+        item = stanza_item(div)
+        item && item.depth == div.depth ? item.kind == :item : div.depth.positive?
+      end
+
+      # Whether an open stanza takes a line that its container does not own (C2-B-024).
+      # The line is given as its quote marks and the rest.
+      def lazy_in_stanza?(mark, line, depth)
+        return false if line.match?(/\A[ \t]*(?:>(?= |\z)|\z)/)
+
+        line.start_with?('+') || !lazy_ends?(mark, line, depth)
       end
 
       # Whether what follows the quote mark just read is a line of a line block.
@@ -1076,14 +1090,42 @@ module Rouge
         rest = @current_stream.check(/[^\n]*/)
         return false if rest.match?(/\A[ \t]*(?:%{3,}|\z)/) || closes_div?(rest, div.width)
 
-        item = @items[div.items - 1] if div.floor < div.items
-        item.nil? || item.depth < depth || @quote_column + column(rest[/\A[ \t]*/]) > item.indent
+        item = stanza_item(div)
+        mark = @current_stream.string.byteslice(line_start_byte...@current_stream.pos)
+        return true if item.nil? || item.depth < depth || quoted_column(mark, rest) > item.indent
+
+        @lazy_owners = {}
+        @lazy == line_start_byte - 1 && lazy_in_stanza?(mark, rest, depth)
       end
 
-      # Lex the rest of a line that stands alone, in which nothing is a comment (C2-B-135).
-      def lex_stanza_line(base = Text)
-        @in_stanza = true
-        lex_inline(@current_stream.scan(/[^\n]*/), base)
+      # Lex the rest of a quoted line of a line block and the lines below it that lack
+      # some of its marks.
+      def lex_quoted_stanza
+        depth = quote_depth_on_line
+        base = TEXTS.fetch(:quoteline).last
+        lex_stanza_line(base)
+        @lazy_owners = {}
+        while @current_stream.check(/\n((?:[ \t]*>(?= |$))*)([^\n]*)/)
+          mark = @current_stream[1]
+          line = @current_stream[2]
+          break if mark.count('>') >= depth || !lazy_in_stanza?(mark, line, depth)
+
+          token Text, @current_stream.scan(/\n/)
+          mark.scan(/[ \t]+|>/) { |part| token part == '>' ? Punctuation : Text, @current_stream.scan(/#{part}/) }
+          lex_stanza_line(mark.empty? ? Text : base, hides_comment: true)
+          @quote_line_start = line_start_byte
+          @quote_end = [@current_stream.pos, depth]
+        end
+        @lazy = @current_stream.pos
+      end
+
+      # Lex the rest of a line that stands alone, in which nothing is a comment
+      # (C2-B-135) unless the line block does not own it, and tell whether it had text.
+      def lex_stanza_line(base = Text, hides_comment: false)
+        line = @current_stream.scan(/[^\n]*/)
+        @in_stanza = !hides_comment || !line.match?(COMMENT_LINE)
+        lex_inline(line, base) unless line.empty?
+        @in_stanza && !line.empty?
       ensure
         @in_stanza = false
       end
@@ -2181,7 +2223,7 @@ module Rouge
       # A pattern for a run of at least +length+ times +char+. A regex repeats at most
       # 100,000 times.
       def run_of(char, length)
-        "#{char}{#{[length, 100_000].min},}"
+        "#{"#{char}{100000}" * (length / 100_000)}#{char}{#{length % 100_000},}"
       end
 
       def lex_comment_block(opener)

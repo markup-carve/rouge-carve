@@ -60,12 +60,26 @@ RSpec.describe Rouge::Lexers::Carve do
     expect(headings("> ::: |\n> a\n+\n# b\n")).to eq ['b']
   end
 
+  it 'attaches a plus to a list item or a quote only' do
+    expect(headings(":: term\n: ::: |\n+\n```\n# a\n```\n# b\n")).to eq %w[term b]
+  end
+
+  it 'takes a line without its quote marks into an open stanza' do
+    expect(headings("> ::: |\n> a\n- b\n> :::\n# c\n")).to eq ['c']
+    expect(headings("> - ::: |\n>   # a\n> b\n>   # c\n")).to be_empty
+  end
+
+  it 'ends at a line that its description or quoted item does not own' do
+    expect(headings(":: t\n: ::: |\n  a\n:: t2\n: b\n")).to eq %w[t t2]
+    expect(headings("> > - ::: |\n> > # b\n")).to eq ['b']
+  end
+
   it 'leaves the line block of a quote that has ended' do
     expect(headings("> :::: |\n:::\n> ::::\n> # a\n")).to eq ['a']
   end
 
   it 'goes on in the next piece of a document' do
-    ["::: |\n# a\n\n%%%\n# b\n%%%\n# c\n:::\n# d\n", "- ::: |\n  # a\n  :::\n# d\n", "> ::: |\n> # a\n> :::\n# d\n"].each do |source|
+    ["- ::: |\n+\n# h\n:::\n# d\n", "::: |\n# a\n\n%%%\n# b\n%%%\n# c\n:::\n# d\n", "- ::: |\n  # a\n  :::\n# d\n", "> ::: |\n> # a\n> :::\n# d\n"].each do |source|
       source.length.times.select { |at| at.positive? && source[at - 1] == "\n" }.each do |cut|
         expect(headings(source[0...cut], source[cut..-1])).to eq(['d']), [source, cut].inspect
       end
@@ -82,6 +96,9 @@ RSpec.describe Rouge::Lexers::Carve do
       described_class.new.lex(source).each {}
       Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - start
     end
+    percent = "::: |\n%s\n:::\n"
+    small, large = [500, 4_000].map { |count| seconds.call(format(percent, '%% ' * count)) }
+    expect(large).to be < [small, 0.01].max * 20
     [['::: |', '# a'], ['::: |', '%%%'], ['', "::: |\na\n:::"], ['> ::: |', '> a'], ['- ::: |', "  a\nb"], ['', "> ::: |\n+\nb\n:::\n"]].each do |opener, line|
       small, large = [500, 4_000].map { |count| seconds.call("#{opener}\n#{"#{line}\n" * count}") }
       expect(large).to be < [small, 0.01].max * 20, line

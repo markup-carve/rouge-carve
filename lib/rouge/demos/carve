@@ -3,7 +3,7 @@ title: Carve
 ---
 
 {#intro}
-# Styling a document
+= Styling a document
 
 Carve swaps the delimiters Markdown got wrong: *bold* is one asterisk,
 /italic/ is a slash, and {_underline_} finally has a spelling of its own.
