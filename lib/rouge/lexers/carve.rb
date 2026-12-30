@@ -303,7 +303,8 @@ module Rouge
       INLINE_STARTERS = '\\\\%!`${\\[\\]\\^<>:@\\#*\\/_~=.\\-'
 
       # `(tm)` and `+-` render as one character each; `++-` and `+--` hold none.
-      TYPOGRAPHY = /\(tm\)|(?<!\+)\+-(?!-)/.freeze
+      TITLE = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/.freeze
+      TYPOGRAPHY = /\(tm\)|(?<![+-])\+-(?![+-])/.freeze
       PLAIN = Regexp.new("(?:(?>[^\n(+#{INLINE_STARTERS}]+)|(?!#{TYPOGRAPHY})[(+])+").freeze
       PLAIN_LINE = /\A#{PLAIN}\z/.freeze
 
@@ -681,20 +682,33 @@ module Rouge
       end
 
       state :linkdest do
-        # The title and the attributes may stand on indented lines of their own (C2-B-083).
-        rule %r/(\n[ \t]+)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')(?=(?: #{ATTRS})?[ \t]*$)/ do |m|
-          if ['"', "'"].include?(@current_stream.string.byteslice(@current_stream.pos - m[0].bytesize - 1, 1))
-            @current_stream.pos -= m[0].bytesize
-            next pop!
-          end
-          groups Text, Str::Double
+        rule(/<[^>\n]*>|[^\s\n]+/) do
+          token Name::Tag
+          goto :linktail
         end
+        mixin :linkend
+      end
+
+      # The title and the attributes may stand on indented lines of their own, each
+      # one once and in this order (C2-B-083).
+      state :linktail do
+        rule %r/(\n[ \t]+)?(#{TITLE})(?=(?: #{ATTRS})?[ \t]*$)/ do
+          groups Text, Str::Double
+          goto :linkattributes
+        end
+        mixin :linkattributes
+      end
+
+      state :linkattributes do
         rule %r/(\n[ \t]+)?(#{ATTRS})(?=[ \t]*$)/ do
           groups Text, Name::Attribute
+          goto :linkend
         end
+        mixin :linkend
+      end
+
+      state :linkend do
         rule %r/$/, Text, :pop!
-        rule %r/<[^>\n]*>/, Name::Tag
-        rule %r/"[^"\n]*"/, Str::Double
         rule %r/[^\s\n]+/, Name::Tag
         # Any Unicode whitespace, not only space and tab: a destination can be
         # preceded by U+202F and friends, and a class of two characters leaves
@@ -1281,7 +1295,8 @@ module Rouge
         return HOST_ENDS.match?(val) if kind == Punctuation
         return val.start_with?(':') if kind == Name::Constant
 
-        kind == Name::Entity || (kind == Name::Label && val.start_with?('['))
+        # A direct attribute token is the empty block of a span or an extension.
+        kind == Name::Attribute || kind == Name::Entity || (kind == Name::Label && val.start_with?('['))
       end
       HOST_ENDS = /\A(?:`+|[\])>]|[*\/_~^,=+\#-]\})\z/.freeze
 
@@ -1523,9 +1538,9 @@ module Rouge
         headers = cells.map { |cell| cell.match?(HEADER_CELL) }
         table = @span_table ||= { above: [], index: 0, in_head: true, **declared_rows }
         row = place_marks(marks, table[:above])
-        head = table[:head] ? table[:index] < table[:head] : table[:in_head] && head_row?(headers, row)
-        table[:starts] = group_starts(table) if table[:in_head] && !head
-        row = place_marks(marks, []) if !head && table[:starts].include?(table[:index])
+        head = table[:head] ? table[:index] < table[:head] : table[:in_head] && head_row?(headers, row) && !reserved_foot?(table)
+        table[:starts] = group_starts(table).to_h { |start| [start, true] } if table[:in_head] && !head
+        row = place_marks(marks, []) if !head && table[:starts].key?(table[:index])
         table.update(above: row, in_head: head, index: table[:index] + 1)
         row.map(&:joined)
       end
@@ -1568,37 +1583,56 @@ module Rouge
         values = text.scan(ATTR_PART).to_h { |part| part.split('=', 2).then { |key, value| [key, value.to_s.delete(%q("'))] } }
         foot = row_count(values['footer-rows']).to_i
         rows = 1 + rows_below if foot.positive? || values['body-rows']
-        { head: row_count(values['header-rows']), foot: foot, rows: rows, bodies: values['body-rows'], body_heads: values['body-header-rows'] }
+        { head: row_count(values['header-rows']), foot: foot, rows: rows,
+          bodies: values.values_at('body-rows', 'body-header-rows', 'body-header-cols') }
       end
 
       def row_count(value)
         value.empty? ? 1 : value.to_i if value&.match?(/\A[0-9]*\z/)
       end
 
+      # An empty `body-rows` keeps the rows of the foot out of the head (C2-B-187).
+      def reserved_foot?(table)
+        table[:bodies]&.first == '' && table[:foot].between?(1, table[:rows]) && table[:index] >= table[:rows] - table[:foot]
+      end
+
       # The rows that start a body or the foot, below the head that has just ended.
-      # Counts that do not add up to the rows of the bodies declare none.
+      # A partition that is not valid as a whole declares no bodies (C2-B-230).
       def group_starts(table)
         start = table[:index]
         return [start] unless table[:rows]
 
         foot = [table[:rows] - table[:foot], start].max
-        counts, heads = table.values_at(:bodies, :body_heads).map { |list| list.to_s.split(',').map { |count| Integer(count.strip, 10, exception: false) || -1 } }
-        heads = [0] * counts.length unless table[:body_heads]
-        return [start, foot] unless heads.length == counts.length && (counts + heads).none?(&:negative?) && (counts + heads).sum == foot - start
+        counts, heads, columns = table[:bodies].map { |list| list&.split(',', -1)&.map(&:strip) }
+        entries = [*counts, *heads]
+        valid = counts && [heads, columns].compact.all? { |list| list.length == counts.length } &&
+                entries.all?(/\A[0-9]+\z/) && [*columns].all?(/\A[0-9]*\z/) && entries.sum(&:to_i) == foot - start
+        return [start, foot] unless valid
 
-        counts.zip(heads).map { |pair| (start += pair.sum) - pair.sum } .push(foot, table[:index])
+        heads ||= []
+        starts = counts.zip(heads).map { |pair| (start += pair.sum(&:to_i)) - pair.sum(&:to_i) }
+        [*starts, table[:index], foot]
       end
 
+      # How many rows of the table stand below the one at the current position.
       def rows_below
         rows = 0
-        from = @current_stream.pos + 1
-        while from < document_bytes.length
-          stop = document_bytes.index("\n", from) || document_bytes.length
-          line = @current_stream.string.byteslice(from...stop).sub(/\A(?:[ \t]*>(?= |$))+/, '')
-          from = stop + 1
-          if line.match?(/\A[ \t]*\|#{ROW_END}/o)
+        depth = quote_depth_on_line
+        floor = attached_line? || @items.empty? ? -1 : @items.last.indent
+        from = document_bytes.index("\n", @current_stream.pos)
+        while from && (stop = document_bytes.index("\n", from + 1) || document_bytes.length) > from + 1
+          line = @current_stream.string.byteslice(from + 1...stop)
+          from = stop < document_bytes.length ? stop : nil
+          next if line.match?(COMMENT_LINE)
+
+          marks = line[/\A(?:[ \t]*>(?= |$))*/]
+          body = line[marks.length..-1]
+          indent = column(body[/\A[ \t]*/]) + [depth, 1].min
+          break unless marks.count('>') == depth && indent > floor
+
+          if body.match?(/\A[ \t]*\|#{ROW_END}/o)
             rows += 1
-          elsif !line.match?(/\A[ \t]*\+.*\|[ \t]*$/) && !line.match?(COMMENT_LINE)
+          elsif !body.match?(/\A[ \t]*\+.*\|[ \t]*$/)
             break
           end
         end

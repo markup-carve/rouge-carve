@@ -17,8 +17,10 @@ RSpec.describe Rouge::Lexers::Carve do
     'attributes of a label over two lines' => ["[a\nb]{.c} a]{.d}", '[a b] a]{.d}'],
     'attributes of markers' => ["-{.a}{.b} x\n\n1.{.a}{.b} y", 'x y'],
     'definitions' => ["[a]: /u {.c}\n[b]: /u\n  \"T\" {.c}\n[c]: /u\n  'T'\n  {.c}\n[d]: /u \"T\"\n  \"U\"", '"U"'],
+    'definition with no part left' => ["[a]: /u {.c}\n  \"T\"\n\n[b]: /u \"T\"  \n  \"U\"\n\n[c]: \"T\"\n  \"U\"", '"T" "U"'],
+    'attributes behind an empty block' => ['[s]{}{.b} :x[a]{}{.b} [a](u){}{.b}', '{}{.b}'],
     'comment shape of 0.1' => ['x {>> *n* <<} y', 'x {>> n <<} y'],
-    'typography' => ['a(tm) +- b ++- (TM) c -- d ...', 'a b ++- (TM) c d'],
+    'typography' => ['a(tm) +- b ++- -+- +-+ (TM) c -- d ...', 'a b ++- -+- +-+ (TM) c d'],
     'raw inline' => ['x `<b>`{=html} `a`{=html .x} !`a`{=html} {=html}', 'x {=html .x} {=html} {=html}'],
     'cell prefixes' => ["|={>}{.c} B |={>}C |\n|{>.c} b |{?^}{.d} c |\n|{.c}{>} d |{>}{<} e |", 'B C b c {>} d {<} e'],
     'row attributes' => ["| a | {.x}{.y}\n| b |{.z}\n\n| c |  {.z}", 'a b | c | {.z}'],
@@ -29,6 +31,11 @@ RSpec.describe Rouge::Lexers::Carve do
     'span in a declared head' => ["{header-rows=2}\n|= a |\n| ^ |", 'a'],
     'span into a declared foot' => ["{.a}\n{footer-rows}\n%% c\n| a |\n| ^ |", 'a ^'],
     'span into a declared body' => ["{body-rows=\"1,1\"}\n| a |\n| ^ |", 'a ^'],
+    'span into a foot above a quoted table' => ["{footer-rows}\n| a |\n| ^ |\n> | x |", 'a ^ x'],
+    'span into a foot in an item' => ["- {footer-rows}\n  | a |\n  | ^ |\n| x |", 'a ^ x'],
+    'span into a foot in an item of a quote' => ["> - {footer-rows}\n>   | a |\n>   | ^ |\n> | x |", 'a ^ x'],
+    'span into a foot below an empty body' => ["{footer-rows=1 body-rows}\n|= A |\n|= ^ |", 'A ^'],
+    'span below an invalid partition' => ["{body-rows=\"1,1\" body-header-cols=\"1\"}\n| a |\n| ^ |\n\n{body-rows=\"1,1,\"}\n| a |\n| ^ |", 'a a'],
     'span below a quoted key' => ["{title=\"a footer-rows=1 b\"}\n| a |\n| ^ |", 'a'],
     'span below a cell of a plus row' => ["| a |\n+ b | c |\n| ^ | ^ |", 'a b c'],
     'span in items' => ["- | a |\n  | ^ |\n- | ^ |", 'a ^'],
@@ -48,7 +55,8 @@ RSpec.describe Rouge::Lexers::Carve do
   it 'emits only tokens that a bundled theme colors' do
     themes = Rouge::Theme.registry.values.uniq
     tokens = constructs.values.flat_map { |source, _| described_class.new.lex("#{source}\n").to_a.map(&:first) }.uniq
-    tokens.reject! { |token| token == Rouge::Token::Tokens::Text }
+    # The themes of Rouge 3 give `Literal` no color.
+    tokens -= [Rouge::Token::Tokens::Text, Rouge::Token::Tokens::Literal]
     plain = tokens.select { |token| themes.none? { |theme| token.token_chain.any? { |part| part != Rouge::Token::Tokens::Text && theme.styles.key?(part) } } }
     expect(plain.map(&:qualname)).to be_empty
   end
@@ -63,5 +71,7 @@ RSpec.describe Rouge::Lexers::Carve do
       small, large = [500, 4_000].map { |count| seconds.call("#{unit * count}#{tail}\n") }
       expect(large).to be < [small, 0.01].max * 20, unit
     end
+    small, large = [500, 4_000].map { |count| seconds.call("{body-rows=\"#{(['1'] * count).join(',')}\"}\n#{"| a |\n" * count}") }
+    expect(large).to be < [small, 0.01].max * 20
   end
 end
