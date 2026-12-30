@@ -304,7 +304,8 @@ module Rouge
 
       # `(tm)` and `+-` render as one character each; `++-` and `+--` hold none.
       TITLE = /"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*'/.freeze
-      TYPOGRAPHY = /\(tm\)|(?<![+-])\+-(?![+-])/.freeze
+      # A run of dashes before `+-` is typography of its own.
+      TYPOGRAPHY = /\(tm\)|(?<!\+|[^-]-)(?<!\A-)\+-(?![+-])/.freeze
       PLAIN = Regexp.new("(?:(?>[^\n(+#{INLINE_STARTERS}]+)|(?!#{TYPOGRAPHY})[(+])+").freeze
       PLAIN_LINE = /\A#{PLAIN}\z/.freeze
 
@@ -682,7 +683,7 @@ module Rouge
       end
 
       state :linkdest do
-        rule(/<[^>\n]*>|[^\s\n]+/) do
+        rule(/<[^>\n]*>(?!\S)|[^\s\n]+/) do
           token Name::Tag
           goto :linktail
         end
@@ -1593,7 +1594,9 @@ module Rouge
 
       # An empty `body-rows` keeps the rows of the foot out of the head (C2-B-187).
       def reserved_foot?(table)
-        table[:bodies]&.first == '' && table[:foot].between?(1, table[:rows]) && table[:index] >= table[:rows] - table[:foot]
+        return false unless table[:bodies]&.first == '' && table[:bodies][1].to_s.empty? && table[:bodies][2].nil?
+
+        table[:foot].between?(1, table[:rows]) && table[:index] >= table[:rows] - table[:foot]
       end
 
       # The rows that start a body or the foot, below the head that has just ended.
@@ -1623,10 +1626,10 @@ module Rouge
         while from && (stop = document_bytes.index("\n", from + 1) || document_bytes.length) > from + 1
           line = @current_stream.string.byteslice(from + 1...stop)
           from = stop < document_bytes.length ? stop : nil
-          next if line.match?(COMMENT_LINE)
-
           marks = line[/\A(?:[ \t]*>(?= |$))*/]
           body = line[marks.length..-1]
+          next if body.match?(COMMENT_LINE)
+
           indent = column(body[/\A[ \t]*/]) + [depth, 1].min
           break unless marks.count('>') == depth && indent > floor
 
