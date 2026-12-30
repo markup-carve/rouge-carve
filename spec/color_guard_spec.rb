@@ -1,0 +1,67 @@
+# frozen_string_literal: true
+
+require 'spec_helper'
+
+# Every mark of a construct gets a token of its own, and text gets none.
+RSpec.describe Rouge::Lexers::Carve do
+  text_tokens = %w[Text Generic.Heading Generic.Subheading Generic.Emph Generic.Strong Generic.Deleted Generic.Inserted]
+
+  constructs = {
+    'heading' => ['== A {#id .c}', 'A {#id .c}'],
+    'caption' => ["| a |\n^ Cap {#id}", 'a Cap {#id}'],
+    'caret on the first line' => ['^ x', '^ x'],
+    'free braces' => ["a {x} c {.d}\n\n- {.b} x{.c}", 'a {x} c {.d} {.b} x{.c}'],
+    'braces behind text' => ['(x){.a} \\*{.b} @ann{.c} #tag{.d} a@b{.e} ...{.f}', '(x){.a} {.b} {.c} {.d} a@b{.e} {.f}'],
+    'attributes' => ['*a*{.x}{.y} [b]{.y} `c`{.z} <https://a.b>{.q} :sym:{.s} ![i](/u){.e} [H][]{.g} {=h=}{.t} {# c #}{.u}', 'a h'],
+    'attributes of bodies' => [':kbd[a {.x}]{.r} ^[n]{.s} */a/*{.b}', 'n a'],
+    'attributes of a label over two lines' => ["[a\nb]{.c} a]{.d}", '[a b] a]{.d}'],
+    'attributes of markers' => ["-{.a}{.b} x\n\n1.{.a}{.b} y", 'x y'],
+    'definitions' => ["[a]: /u {.c}\n[b]: /u\n  \"T\" {.c}\n[c]: /u\n  'T'\n  {.c}\n[d]: /u \"T\"\n  \"U\"", '"U"'],
+    'comment shape of 0.1' => ['x {>> *n* <<} y', 'x {>> n <<} y'],
+    'typography' => ['a(tm) +- b ++- (TM) c -- d ...', 'a b ++- (TM) c d'],
+    'raw inline' => ['x `<b>`{=html} `a`{=html .x} !`a`{=html} {=html}', 'x {=html .x} {=html} {=html}'],
+    'cell prefixes' => ["|={>}{.c} B |={>}C |\n|{>.c} b |{?^}{.d} c |\n|{.c}{>} d |{>}{<} e |", 'B C b c {>} d {<} e'],
+    'row attributes' => ["| a | {.x}{.y}\n| b |{.z}\n\n| c |  {.z}", 'a b | c | {.z}'],
+    'spans' => ["| a | b | < |\n%% c\n| ^ | c | d |", 'a b c d'],
+    'span marks that join nothing' => ["| < | ^ |\n\n| a | < |\n| ^ | b |", '< ^ a ^ b'],
+    'span behind a prefix' => ["|{>} a | b |\n|{>}^|{.c} < |", 'a b <'],
+    'span below the head' => ["|= a |\n| ^ |", 'a ^'],
+    'span in a declared head' => ["{header-rows=2}\n|= a |\n| ^ |", 'a'],
+    'span into a declared foot' => ["{.a}\n{footer-rows}\n%% c\n| a |\n| ^ |", 'a ^'],
+    'span into a declared body' => ["{body-rows=\"1,1\"}\n| a |\n| ^ |", 'a ^'],
+    'span below a quoted key' => ["{title=\"a footer-rows=1 b\"}\n| a |\n| ^ |", 'a'],
+    'span below a cell of a plus row' => ["| a |\n+ b | c |\n| ^ | ^ |", 'a b c'],
+    'span in items' => ["- | a |\n  | ^ |\n- | ^ |", 'a ^'],
+    'span in a quote' => ["> | a |\n> | ^ |\n| ^ |", 'a ^'],
+    'plus' => ["- a\n+\nb\n\n- +\n# H", 'a b H']
+  }
+
+  constructs.each do |name, (source, text)|
+    it "colors the marks of #{name} and nothing else" do
+      tokens = described_class.new.lex("#{source}\n").to_a
+      expect(tokens.map(&:last).join).to eq "#{source}\n"
+      plain = tokens.map { |token, value| text_tokens.include?(token.qualname) ? value : (value =~ /\s\z/ ? ' ' : '') }
+      expect(plain.join.split.join(' ')).to eq text
+    end
+  end
+
+  it 'emits only tokens that a bundled theme colors' do
+    themes = Rouge::Theme.registry.values.uniq
+    tokens = constructs.values.flat_map { |source, _| described_class.new.lex("#{source}\n").to_a.map(&:first) }.uniq
+    tokens.reject! { |token| token == Rouge::Token::Tokens::Text }
+    plain = tokens.select { |token| themes.none? { |theme| token.token_chain.any? { |part| part != Rouge::Token::Tokens::Text && theme.styles.key?(part) } } }
+    expect(plain.map(&:qualname)).to be_empty
+  end
+
+  it 'lexes rows, braces and typography in linear time' do
+    seconds = lambda do |source|
+      start = Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID)
+      described_class.new.lex(source).each {}
+      Process.clock_gettime(Process::CLOCK_PROCESS_CPUTIME_ID) - start
+    end
+    { 'a (' => '', '+' => '', '| a ' => '|', "{footer-rows}\n| a |\n| ^ |\n\n" => '', '|{>.a ' => '|', 'a {.b}' => '', '`a`{=h}' => '', "{.a}\n" => '| a |' }.each do |unit, tail|
+      small, large = [500, 4_000].map { |count| seconds.call("#{unit * count}#{tail}\n") }
+      expect(large).to be < [small, 0.01].max * 20, unit
+    end
+  end
+end

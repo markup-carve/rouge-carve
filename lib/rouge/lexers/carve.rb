@@ -98,7 +98,7 @@ module Rouge
         @items = []
         @divs = []
         @patterns = {}
-        @marked_line = @attached = @captionable = @caption_indent = @caption_depth = @quote_end = @lazy = nil
+        @marked_line = @attached = @span_table = @table_attrs = @captionable = @caption_indent = @caption_depth = @quote_end = @lazy = nil
         @term_stream = @def_stream = nil
         @term_pos = @def_pos = @quote_line_start = @quote_attached = @quote_above = @lazy_owners = @quoted_list = nil
       end
@@ -179,13 +179,13 @@ module Rouge
       # An ordered marker: a number, one letter, or a roman numeral. `Body.`
       # is a word, not a marker, and an uppercase one with `.` needs two spaces,
       # so `J. R. R. Tolkien` is prose (carve#4811).
-      ORDERED = "(?:\\d{1,9}[.)]|(?:[a-z]|[ivxlcdm]+)(?:\\)|\\.(?=(?:#{ATTRS})? ))|(?:[A-Z]|[IVXLCDM]+)(?:\\)|\\.(?=(?:#{ATTRS})?  )))"
+      ORDERED = "(?:\\d{1,9}[.)]|(?:[a-z]|[ivxlcdm]+)(?:\\)|\\.(?=(?:#{ATTRS})* ))|(?:[A-Z]|[IVXLCDM]+)(?:\\)|\\.(?=(?:#{ATTRS})*  )))"
       # The nine states of a task item; any other box is the item's text.
       TASK_BOX = '\\[[ !\\-/>?Xx_]\\]'
 
       # A list marker at the start of a line, as the list rules below read it.
-      LIST_MARKER = "(?:[-*]|#{ORDERED}|\\.)(?:#{ATTRS})?(?:[ \\t]|$)"
-      OPENER_RUN = "(?:(?:[-*]|#{ORDERED}|\\.)(?:#{ATTRS})? +[ \\t]*|> )+"
+      LIST_MARKER = "(?:[-*]|#{ORDERED}|\\.)(?:#{ATTRS})*(?:[ \\t]|$)"
+      OPENER_RUN = "(?:(?:[-*]|#{ORDERED}|\\.)(?:#{ATTRS})* +[ \\t]*|> )+"
 
       # What may open a block of its own behind the marker of an item. The openers
       # decide; anything else is known to be the item's text without trying them.
@@ -193,18 +193,18 @@ module Rouge
 
       # A cell's alignment symbols: horizontal, then an optional vertical one.
       CELL_ALIGN = '(?:[<>~][\\^~v]?|\\?[\\^~v])'
-      # A cell's attribute block when it opens with alignment (carve#5091 D3),
-      # glued to its `|` or `|=` and followed by the cell's space.
-      CELL_BRACE = %(({)(#{CELL_ALIGN})((?:[ ]+(?:"(?:[^"\\\\\n]|\\\\.)*"|'(?:[^'\\\\\n]|\\\\.)*'|[^{}"'|\n])*)?)(})(?= ))
+      # The prefix of a cell behind its `|` or `|=`: a block that opens with
+      # alignment, then attribute blocks (C2-B-171, C2-B-182).
+      CELL_BRACES = /\A(?:({)(#{CELL_ALIGN})((?: *#{ATTR_PART}(?: +#{ATTR_PART})*)? *})((?:#{ATTRS})*)|((?:#{ATTRS})+))/.freeze
+      SPAN_MARK = /\A([ \t]*)([<^])([ \t]*)\z/.freeze
 
       # A table row needs its closing pipe: `| not a table` is a paragraph. A
       # row attribute and a comment may follow it.
-      ROW_END = /(?=(?:\\.|[^\\\n])*\|[ \t]*(?:#{ATTRS})?(?:[ \t]+%%[^|\n]*)?[ \t]*$)/.freeze
+      ROW_END = /(?=(?:\\.|[^\\\n])*\|(?: ?(?:#{ATTRS})+)?(?:[ \t]+%%[^|\n]*)?[ \t]*$)/.freeze
       # A row up to its closing pipe; a pipe in the row attribute divides no cell.
-      ROW_CELLS = /\A(?:\\.|[^\\\n])*?\|(?=[ \t]*(?:#{ATTRS})?(?:[ \t]+%%[^|\n]*)?[ \t]*\z)/.freeze
+      ROW_CELLS = /\A(?:\\.|[^\\\n])*?\|(?=(?: ?(?:#{ATTRS})+)?(?:[ \t]+%%[^|\n]*)?[ \t]*\z)/.freeze
       # An `=` marks a header cell only before one of these.
       HEADER_CELL = /\A\|=(?=[<>?~{ \t]|\z)/.freeze
-      BRACED_CELL = /\A(\|=?)#{CELL_BRACE}/.freeze
 
       REGION = '%%[ \t]*\#(?:region[ \t]+[A-Za-z_][\w-]*|endregion(?:[ \t]+[A-Za-z_][\w-]*)?)[ \t]*$'
 
@@ -230,7 +230,7 @@ module Rouge
       # A heading may run on over indented lines, up to such a block.
       LABEL_END = /\n(?=#{MARGIN}(?:#{INTERRUPT}))/.freeze
       # The same in an item, where a list may interrupt it.
-      ITEM_LABEL_END = /\n(?=#{MARGIN}(?:#{INTERRUPT}|(?:[-*]|#{ORDERED}|\.)(?:#{ATTRS})? +[ \t]*[^ \t\n]))/.freeze
+      ITEM_LABEL_END = /\n(?=#{MARGIN}(?:#{INTERRUPT}|(?:[-*]|#{ORDERED}|\.)(?:#{ATTRS})* +[ \t]*[^ \t\n]))/.freeze
 
       # The text of each block: the match that ends it, whose first character is
       # the line end, and the token of its plain characters. A paragraph ends at a
@@ -259,7 +259,7 @@ module Rouge
 
       # The lines that may end a paragraph below its quote marks when a list, a
       # footnote or a line block is open there (C2-B-015, C2-B-016, C2-B-024).
-      LAZY_ITEM = /\A[ \t]*(?:[-*]|(\.)|(#{ORDERED}))(?:#{ATTRS})? +[ \t]*[^ \t\n]/.freeze
+      LAZY_ITEM = /\A[ \t]*(?:[-*]|(\.)|(#{ORDERED}))(?:#{ATTRS})* +[ \t]*[^ \t\n]/.freeze
       FIRST_MARKER = /\A(?:0*1|[aAiI])[.)]\z/.freeze
       DEFINITION = /\A(?:\[\^?#{LABEL_TEXT}|\*\[[^\]\n]+)\]: /.freeze
       STANZA_END = /\A[ \t]*(?:(?:\#{1,6}|={1,6}) +[^ \t\n]|(?:#{ATTRS})+[ \t]*\z)|#{DEFINITION}/.freeze
@@ -302,8 +302,13 @@ module Rouge
       # unusable to a consumer asking whether a phrase carries a scope.
       INLINE_STARTERS = '\\\\%!`${\\[\\]\\^<>:@\\#*\\/_~=.\\-'
 
-      PLAIN = Regexp.new("[^\n#{INLINE_STARTERS}]+").freeze
+      # `(tm)` and `+-` render as one character each; `++-` and `+--` hold none.
+      TYPOGRAPHY = /\(tm\)|(?<!\+)\+-(?!-)/.freeze
+      PLAIN = Regexp.new("(?:(?>[^\n(+#{INLINE_STARTERS}]+)|(?!#{TYPOGRAPHY})[(+])+").freeze
       PLAIN_LINE = /\A#{PLAIN}\z/.freeze
+
+      # What makes the code span before it raw (C2-I-021).
+      RAW_MARKER = /(\{)(=[A-Za-z][A-Za-z0-9_-]*)(\})/.freeze
 
       VERBATIM = /(!|\$\$?)?(`+)/.freeze
 
@@ -359,8 +364,10 @@ module Rouge
           end
 
           # A standalone attribute line attaches to the block below it.
-          rule %r/#{bol}(#{MARGIN})((?:#{ATTRS})+)(?=[ \t]*\n(?![ \t]*\n)[ \t]*\S)/ do
+          rule %r/#{bol}(#{MARGIN})((?:#{ATTRS})+)(?=[ \t]*\n(?![ \t]*\n)[ \t]*\S)/ do |m|
             groups Text, Name::Attribute
+            above = @table_attrs&.last == line_start_byte - 1 ? @table_attrs[0] : +''
+            @table_attrs = [above << m[2], line_end_byte]
             open_block
             @attached = line_end_byte + 1 if @attached == line_start_byte
           end
@@ -460,7 +467,7 @@ module Rouge
           # Task items before plain bullets, so the state marker is its own
           # token: `[>]` is deferred and `[-]` is dropped. A `+` is not a bullet
           # in Carve; it continues a container.
-          rule %r/#{bol}(#{MARGIN})((?:[-*]|#{ORDERED})(?:#{ATTRS})?)( +)(#{TASK_BOX})(?= +[ \t]*[^ \t\n])/ do |m|
+          rule %r/#{bol}(#{MARGIN})((?:[-*]|#{ORDERED})(?:#{ATTRS})*)( +)(#{TASK_BOX})(?= +[ \t]*[^ \t\n])/ do |m|
             groups Text, Punctuation, Text, Name::Constant
             open_item(m[1])
           end
@@ -468,26 +475,27 @@ module Rouge
           # Bullets. A run of markers on one line opens nested lists at once
           # (`- - A`), and attributes may be glued straight onto the marker. The
           # marker of a task item is left to the rule above.
-          rule %r/#{bol}(#{MARGIN})((?:[-*] +)*?[-*](?= +[-*](?:#{ATTRS})? +\[[^\]\n]\] +[ \t]*[^ \t\n])|(?:[-*] +)*[-*](?:#{ATTRS})?)(?= +[ \t]*[^ \t\n])/ do |m|
+          rule %r/#{bol}(#{MARGIN})((?:[-*] +)*?[-*](?= +[-*](?:#{ATTRS})* +\[[^\]\n]\] +[ \t]*[^ \t\n])|(?:[-*] +)*[-*](?:#{ATTRS})*)(?= +[ \t]*[^ \t\n])/ do |m|
             groups Text, Punctuation
             open_item(m[1], run: m[2][/\A[-* ]+/])
           end
 
           # Ordered markers: numeric, alphabetic, roman, and the bare `.` that
           # continues the enclosing sequence.
-          rule %r/#{bol}(#{MARGIN})(#{ORDERED}(?:#{ATTRS})?)(?= +[ \t]*[^ \t\n])/ do |m|
+          rule %r/#{bol}(#{MARGIN})(#{ORDERED}(?:#{ATTRS})*)(?= +[ \t]*[^ \t\n])/ do |m|
             groups Text, Num::Integer
             open_item(m[1])
           end
-          rule %r/#{bol}(#{MARGIN})(\.(?:#{ATTRS})?)(?= +[ \t]*[^ \t\n])/ do |m|
+          rule %r/#{bol}(#{MARGIN})(\.(?:#{ATTRS})*)(?= +[ \t]*[^ \t\n])/ do |m|
             groups Text, Num::Integer
             open_item(m[1])
           end
 
           # Tables. A row needs its closing pipe, and a `+` row continues the row
           # directly above it (C2-B-175).
-          rule %r/#{bol}(#{MARGIN})(?=\|#{ROW_END})/ do
+          rule %r/#{bol}(#{MARGIN})(?=\|#{ROW_END})/ do |m|
             groups Text
+            @span_table = nil unless continues_row?(m[1]) && @marked_line != line_start_byte
             @attached = line_start_byte if @row_attached && @row_end == line_start_byte - 1
             @row_attached = attached_line?
             lex_row
@@ -673,6 +681,17 @@ module Rouge
       end
 
       state :linkdest do
+        # The title and the attributes may stand on indented lines of their own (C2-B-083).
+        rule %r/(\n[ \t]+)("(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')(?=(?: #{ATTRS})?[ \t]*$)/ do |m|
+          if ['"', "'"].include?(@current_stream.string.byteslice(@current_stream.pos - m[0].bytesize - 1, 1))
+            @current_stream.pos -= m[0].bytesize
+            next pop!
+          end
+          groups Text, Str::Double
+        end
+        rule %r/(\n[ \t]+)?(#{ATTRS})(?=[ \t]*$)/ do
+          groups Text, Name::Attribute
+        end
         rule %r/$/, Text, :pop!
         rule %r/<[^>\n]*>/, Name::Tag
         rule %r/"[^"\n]*"/, Str::Double
@@ -716,7 +735,7 @@ module Rouge
 
         # An attribute block attached to the construct before it. It comes before
         # an editorial comment, which `{#id}` could open too (C2-I-043).
-        rule ATTRS, Name::Attribute
+        rule(ATTRS) { |m| @content.tokens << [:attributes, m[0], closes_bracket?(@current_stream.pos - m[0].bytesize - 1)] }
 
         # A snippet use, before the include directive, which would read its
         # name as a path. Attribute blocks glued to it are text (C2-I-128).
@@ -752,7 +771,6 @@ module Rouge
         # inside a word. Sup and sub are braced-only in Carve: a bare `^x^` or
         # `,x,` is literal text. An opener without its closer is text.
         rule(%r/\{\#(?!\#\})/) { braced(Comment, '#}', text_size: 1) }
-        rule(%r/\{>>/) { braced(Comment, '<<}', text_size: 1) }
         rule(%r/\{%/) { braced(Comment, '%}', Comment::Preproc, least: 0) }
         BRACED.each do |char, tok|
           delimiter = Regexp.escape(char)
@@ -860,6 +878,7 @@ module Rouge
           end
         end
         rule %r/\.\.\./, Punctuation
+        rule TYPOGRAPHY, Name::Constant
       end
 
       # The tail of an include directive: its selector, option slots, and
@@ -894,6 +913,7 @@ module Rouge
         length -= [@unfinished.length, length].min if @unfinished.is_a?(String) && @unfinished.match?(/\A[ \t]+\z/)
         @text_above_piece = @text_above
         @row_end, @attached, @captionable, @lazy = [@row_end, @attached, @captionable, @lazy].map { |at| at && at - length }
+        @table_attrs = nil
         @quote_end = [@quote_end.first - length, *@quote_end.drop(1)] if @quote_end
         # A quoted line that was cut ends where the rest of it does.
         @quote_end[0] = str[/\A[^\r\n]*/].bytesize if @quote_end&.first&.zero?
@@ -931,7 +951,7 @@ module Rouge
       # stays linear. A plain character's token is only known when the emphasis
       # around it is, so it is kept as :plain and a bare delimiter as :mark. The last
       # limit is where the innermost open body ends, and whether that is an extension's.
-      Content = Struct.new(:tokens, :closers, :runs, :pairs, :closes, :limits, :comments)
+      Content = Struct.new(:tokens, :closers, :runs, :pairs, :closes, :limits, :comments, :brackets)
 
       # Lex the text of the block +name+, from here to where that text ends.
       def lex_text(name)
@@ -1184,6 +1204,7 @@ module Rouge
       # It does end the region that a `+` attached a table in.
       def keep_above_comment
         above = line_start_byte - 1
+        @table_attrs[1] = @current_stream.pos if @table_attrs&.last == above
         @captionable = @current_stream.pos if @captionable == above
         quote = state?(:quotestart) ? @quote_above : @quote_end
         @quote_end = [@current_stream.pos, *quote.drop(1)] if quote&.first == above && quote[1] >= quote_depth_on_line && !quote[2]
@@ -1229,11 +1250,16 @@ module Rouge
         line = 0
         pairs = pair_marks(tokens)
         bodies = [[base, Hash.new(0)]]
-        tokens.each_with_index do |(kind, val), index|
+        host = false
+        tokens.each_with_index do |(kind, val, paired), index|
           base, open = bodies.last
           base = Text if bodies.one? && lazy&.key?(line)
           line += val.count("\n") if lazy && val.is_a?(String)
           case kind
+          when :attributes
+            host ||= paired
+            token(host ? Name::Attribute : open['*'].positive? ? Generic::Strong : open['/'].positive? ? Generic::Emph : base, val)
+            next
           when :body then bodies << [val, Hash.new(0)]
           when :body_end then bodies.pop
           when :plain, :mark
@@ -1245,8 +1271,19 @@ module Rouge
             end
           else token kind, val
           end
+          host = kind == :mark ? pairs[index] == -1 : takes_attributes?(kind, val)
         end
       end
+
+      # Whether a token ends a construct that takes the attribute block glued to
+      # it (C2-I-036).
+      def takes_attributes?(kind, val)
+        return HOST_ENDS.match?(val) if kind == Punctuation
+        return val.start_with?(':') if kind == Name::Constant
+
+        kind == Name::Entity || (kind == Name::Label && val.start_with?('['))
+      end
+      HOST_ENDS = /\A(?:`+|[\])>]|[*\/_~^,=+\#-]\})\z/.freeze
 
       # The opening (1) and closing (-1) bare delimiters by token index. A closer
       # takes the last open delimiter of its kind and drops those above it; a pair
@@ -1301,6 +1338,7 @@ module Rouge
         groups Operator, Punctuation
         take(m[1].nil? ? Str::Backtick : m[1] == '!' ? Literal : Str::Other, at)
         take(Punctuation, at + run)
+        groups Punctuation, Keyword::Type, Punctuation if m[1].nil? && @current_stream.scan(RAW_MARKER)
       end
 
       # Whether a comment-only line stands between here and byte +at+ of the content.
@@ -1338,7 +1376,7 @@ module Rouge
         hits.bsearch { |hit| hit >= from }
       end
 
-      CLOSERS = (BRACED.keys.map { |char| "#{char}}" } + ['#}', '<<}', '%}', "\n"])
+      CLOSERS = (BRACED.keys.map { |char| "#{char}}" } + ['#}', '%}', "\n"])
                 .to_h { |text| [text, Regexp.new(Regexp.escape(text))] }.merge('}}' => /[ \t]\}\}/).freeze
 
       # An include directive closes on its own line.
@@ -1354,6 +1392,14 @@ module Rouge
       def body_closes?
         pairs = @content.pairs ||= bracket_pairs(@current_stream.string)
         !(@body_end = pairs[@current_stream.pos - 1]).nil?
+      end
+
+      # Whether the byte at +at+ is a `]` with its own `[`, such as one on the line above.
+      def closes_bracket?(at)
+        return false unless at.positive? && @current_stream.string.getbyte(at) == 93
+
+        pairs = @content.pairs ||= bracket_pairs(@current_stream.string)
+        (@content.brackets ||= pairs.invert).key?(at)
       end
 
       def open_body(tok)
@@ -1377,14 +1423,14 @@ module Rouge
       # bracket is also hidden by the constructs whose text is not inline content.
       # So is each one in a whole link, image or span, as the :inline rules read it.
       BRACKETS = %r/
-        \\. | `+ | (?<![^#{SPACE}])%%[^\n]* | #{ATTRS} | \{% | \{>> | \{\#(?!\#\})
+        \\. | `+ | (?<![^#{SPACE}])%%[^\n]* | #{ATTRS} | \{% | \{\#(?!\#\})
         | <(?:[a-zA-Z][\w+.-]*:[^<>\s]+|[^<>\s@]+@[^<>\s]+)>
         | \[\^#{LABEL_TEXT}\] | \[\+?@[^\[\]\n]+\] | \{\^ | !{2,}
         | !?#{LABEL}(?:\(#{LINK_TARGET}\)|#{LABEL}) | #{LABEL}(?=#{ATTRS}|#{EMPTY_ATTRS})
         | (?<mark>\^\[ | (?:(?<!:)|(?<=\\:)):#{EXT_NAME}\[ | [\[\]])
       /mx.freeze
       PIPES = /\\.|`+|(?<mark>\|)/m.freeze
-      HIDES = { '{%' => '%}', '{>>' => '<<}', '{#' => '#}' }.freeze
+      HIDES = { '{%' => '%}', '{#' => '#}' }.freeze
 
       # Yield each +mark+ of +pattern+ and its last byte's position, outside escapes and code spans.
       def each_unhidden(text, pattern)
@@ -1442,18 +1488,121 @@ module Rouge
         pipes = continued ? [0] : []
         cells = row[ROW_CELLS] || row
         each_unhidden(cells, PIPES) { |_, at| pipes << at }
-        pipes.each_cons(2) do |from, to|
-          cell = row.byteslice(from...to)
-          if !continued && (m = cell.match(BRACED_CELL))
-            braced_cell(m)
-          else
-            m = cell.match(continued ? /\A[+|]/ : HEADER_CELL) || cell.match(/\A\|/)
-            token(m[0] == '|' ? Punctuation : Operator, m[0])
-          end
-          lex_inline(m.post_match, Text)
+        cells = pipes.each_cons(2).map { |from, to| row.byteslice(from...to) }
+        joined = continued ? add_columns(cells.length) : joined_marks(cells)
+        cells.each_with_index do |cell, column|
+          m = cell.match(continued ? /\A[+|]/ : HEADER_CELL) || cell.match(/\A\|/)
+          token(m[0] == '|' ? Punctuation : Operator, m[0])
+          lex_cell(m.post_match, continued, joined[column])
         end
         token Punctuation, row.byteslice(pipes.last, 1)
-        lex_inline(row.byteslice(pipes.last + 1..-1), Text)
+        tail = row.byteslice(pipes.last + 1..-1)
+        if !continued && (m = tail.match(/\A( ?)((?:#{ATTRS})+)/o))
+          token Text, m[1]
+          token Name::Attribute, m[2]
+          tail = m.post_match
+        end
+        lex_inline(tail, Text)
+      end
+
+      # A cell behind its separator. A `+` row reads no prefix and no span mark (C2-B-185).
+      def lex_cell(cell, continued, joined)
+        if !continued && (m = cell.match(CELL_BRACES))
+          [Name::Attribute, Operator, Name::Attribute, Name::Attribute, Name::Attribute].zip(m.captures) { |tok, text| token tok, text if text }
+          cell = m.post_match
+        end
+        return lex_inline(cell, Text) unless joined
+
+        [Text, Operator, Text].zip(cell.match(SPAN_MARK).captures) { |tok, text| token tok, text }
+      end
+
+      # Which cells of a row hold a span mark that joins another cell of the same
+      # group (C2-B-172 to C2-B-174).
+      def joined_marks(cells)
+        marks = cells.map { |cell| cell.sub(HEADER_CELL, '').sub(/\A\|/, '').sub(CELL_BRACES, '')[SPAN_MARK, 2] }
+        headers = cells.map { |cell| cell.match?(HEADER_CELL) }
+        table = @span_table ||= { above: [], index: 0, in_head: true, **declared_rows }
+        row = place_marks(marks, table[:above])
+        head = table[:head] ? table[:index] < table[:head] : table[:in_head] && head_row?(headers, row)
+        table[:starts] = group_starts(table) if table[:in_head] && !head
+        row = place_marks(marks, []) if !head && table[:starts].include?(table[:index])
+        table.update(above: row, in_head: head, index: table[:index] + 1)
+        row.map(&:joined)
+      end
+
+      # The column a cell starts in, its width, and whether it joined another one.
+      SpanCell = Struct.new(:start, :width, :joined, :from_above)
+
+      def place_marks(marks, above)
+        marks.each_with_index.with_object([]) do |(mark, column), row|
+          left = row.last
+          if mark == '<' && left && !left.from_above
+            row[left.start].width += 1
+            row << SpanCell.new(left.start, row[left.start].width, true, false)
+          elsif mark == '^' && above[column]&.start == column && above[column].width == 1
+            row << SpanCell.new(column, 1, true, true)
+          else
+            row << SpanCell.new(column, 1, false, false)
+          end
+        end
+      end
+
+      # A head row has a header cell and no other cell (C2-B-178).
+      def head_row?(headers, row)
+        headers.any? && headers.zip(row).all? { |header, cell| header || cell.joined }
+      end
+
+      # Each fragment of a `+` row past the last column is a cell of its own (C2-B-176).
+      def add_columns(width)
+        above = @span_table ? @span_table[:above] : []
+        above << SpanCell.new(above.length, 1, false, false) while above.length < width
+        []
+      end
+
+      # What the attribute lines above the table declare, and how many rows it has
+      # where a body or the foot is declared.
+      def declared_rows
+        text, stop = @table_attrs
+        return {} unless stop == line_start_byte - 1
+
+        values = text.scan(ATTR_PART).to_h { |part| part.split('=', 2).then { |key, value| [key, value.to_s.delete(%q("'))] } }
+        foot = row_count(values['footer-rows']).to_i
+        rows = 1 + rows_below if foot.positive? || values['body-rows']
+        { head: row_count(values['header-rows']), foot: foot, rows: rows, bodies: values['body-rows'], body_heads: values['body-header-rows'] }
+      end
+
+      def row_count(value)
+        value.empty? ? 1 : value.to_i if value&.match?(/\A[0-9]*\z/)
+      end
+
+      # The rows that start a body or the foot, below the head that has just ended.
+      # Counts that do not add up to the rows of the bodies declare none.
+      def group_starts(table)
+        start = table[:index]
+        return [start] unless table[:rows]
+
+        foot = [table[:rows] - table[:foot], start].max
+        counts, heads = table.values_at(:bodies, :body_heads).map { |list| list.to_s.split(',').map { |count| Integer(count.strip, 10, exception: false) || -1 } }
+        heads = [0] * counts.length unless table[:body_heads]
+        return [start, foot] unless heads.length == counts.length && (counts + heads).none?(&:negative?) && (counts + heads).sum == foot - start
+
+        counts.zip(heads).map { |pair| (start += pair.sum) - pair.sum } .push(foot, table[:index])
+      end
+
+      def rows_below
+        rows = 0
+        from = @current_stream.pos + 1
+        while from < document_bytes.length
+          stop = document_bytes.index("\n", from) || document_bytes.length
+          line = @current_stream.string.byteslice(from...stop).sub(/\A(?:[ \t]*>(?= |$))+/, '')
+          from = stop + 1
+          if line.match?(/\A[ \t]*\|#{ROW_END}/o)
+            rows += 1
+          elsif !line.match?(/\A[ \t]*\+.*\|[ \t]*$/) && !line.match?(COMMENT_LINE)
+            break
+          end
+        end
+        rows
       end
 
       # The byte position of each match of +pattern+ in +text+.
@@ -1518,7 +1667,7 @@ module Rouge
       Item = Struct.new(:indent, :depth, :kind, :attached, :bullet, :content)
       Div = Struct.new(:kind, :items, :floor, :width, :depth, :outer)
       # Attributes glued to a marker do not move the content column.
-      MARKER_ATTRS = /\A([^ {]+)#{ATTRS}/.freeze
+      MARKER_ATTRS = /\A([^ {]+)(?:#{ATTRS})+/.freeze
 
       # An item owns the lines indented past its marker (C2-B-025), in the
       # blockquote it stands in, and the block attached to it. A line has +columns+
@@ -1647,7 +1796,7 @@ module Rouge
 
         after = @current_stream.pos + m.bytesize
         below = @current_stream.string.byteslice(after...(document_bytes.index("\n", after) || document_bytes.length))
-        return if quote_depth_on_line.zero? && below.match?(bullet ? /\A[-*](?:#{ATTRS})? /o : /\A(?:#{ORDERED}|\.)(?:#{ATTRS})?(?: |$)/o)
+        return if quote_depth_on_line.zero? && below.match?(bullet ? /\A[-*](?:#{ATTRS})* /o : /\A(?:#{ORDERED}|\.)(?:#{ATTRS})*(?: |$)/o)
 
         [Text, Operator, Text].each { |tok| token tok, @current_stream.scan(tok == Operator ? /\+/ : /[ \t]+/) || '' }
         enter_block
@@ -1818,16 +1967,6 @@ module Rouge
         # What ends the list here ends it for every later line too.
         @def_pos = nil unless below
         below
-      end
-
-      # The tokens of a cell marker and its braced alignment block, from a
-      # match whose last five groups are the marker and CELL_BRACE.
-      def braced_cell(m)
-        pipe, open, align, rest, close = m.captures.last(5)
-        token pipe == '|' ? Punctuation : Operator, pipe
-        token Name::Attribute, open
-        token Operator, align
-        token Name::Attribute, rest + close
       end
 
       # What a rule just matched is text after all.
