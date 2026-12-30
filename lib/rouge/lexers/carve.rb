@@ -98,6 +98,7 @@ module Rouge
         @items = []
         @divs = []
         @patterns = {}
+        @stanza_start = @in_stanza = nil
         @marked_line = @attached = @span_table = @table_attrs = @captionable = @caption_indent = @caption_depth = @quote_end = @lazy = nil
         @term_stream = @def_stream = nil
         @term_pos = @def_pos = @quote_line_start = @quote_attached = @quote_above = @lazy_owners = @quoted_list = nil
@@ -340,7 +341,7 @@ module Rouge
           # A comment fence. Text after either run is comment.
           rule %r/#{bol}(#{MARGIN})(%{3,})([^\n]*)(?=\n)/ do |m|
             groups Text, Comment::Preproc, Comment
-            lex_fence("%{#{m[2].length},}", Text, [Text, Comment::Preproc, Comment]) { |body| token Comment, body }
+            lex_comment_block(m[2])
           end
           rule %r/#{bol}(#{MARGIN})(%%)([^\n]*)$/ do |m|
             groups Text, Comment::Preproc, Comment
@@ -415,6 +416,10 @@ module Rouge
             kind = m[4]
             open_block
             open_div(width, kind)
+            next unless kind == '|'
+
+            @stanza_start = @current_stream.pos
+            lex_stanzas if quote_depth_on_line.zero?
           end
           rule %r/#{bol}(#{MARGIN})(:{3,})([ \t]*)([a-zA-Z][\w-]*)?([^\n]*)/ do |m|
             groups Text, Punctuation, Text, Keyword::Namespace
@@ -459,7 +464,11 @@ module Rouge
             groups Text, Punctuation
             record_quote_depth(quote_depth_on_line + 1, at)
             remember_host(:quote)
-            if state?(:itemstart)
+            if stanza_line?
+              leave_marker
+              lex_stanza_line(TEXTS.fetch(:quoteline).last)
+              @lazy = @current_stream.pos
+            elsif state?(:itemstart)
               goto :quotestart
             elsif !state?(:quotestart)
               push :quotestart
@@ -564,6 +573,11 @@ module Rouge
         end
         # A `+` that continues the item or blockquote above it, as an operator.
         rule %r/^(?=\+#{ATTACHES})/ do
+          if @stanza_start == line_start_byte - 1
+            token Operator, @current_stream.scan(/\+/)
+            @divs.last.floor = @items.length
+            next lex_stanzas
+          end
           next start_paragraph unless attaches?
 
           length = @current_stream.match?(/\+#{ATTACHES}/)
@@ -656,7 +670,12 @@ module Rouge
       state :continued do
         rule(//) do
           pop!
-          next read_fence(**@open_fence) if @open_fence
+          if @open_fence
+            read_fence(**@open_fence)
+            next if @open_fence || @divs.last&.kind != '|' || quote_depth_on_line.positive? || @divs.last.depth.positive?
+
+            next lex_stanzas(at_line_start: @current_stream.pos == line_start_byte)
+          end
 
           name = @open_text
           @open_text = nil
@@ -667,6 +686,10 @@ module Rouge
 
             @open_text = name
             next token Text, margin
+          end
+          if name == :stanza
+            lex_stanza_line if begun
+            next lex_stanzas(begun || @text_above_piece, at_line_start: !begun)
           end
 
           text = "\n" + @current_stream.string
@@ -739,8 +762,11 @@ module Rouge
 
         # A trailing comment runs to end of line, from the start of the content or
         # from behind whitespace (C2-I-023).
-        rule %r/(?<![^#{SPACE}])(%%)([^\n]*)/ do
-          groups Comment::Preproc, Comment
+        rule %r/(?<![^#{SPACE}])(%%)([^\n]*)/ do |m|
+          next groups(Comment::Preproc, Comment) unless @in_stanza
+
+          @current_stream.pos -= m[2].bytesize
+          plain m[1]
         end
 
         # Verbatim families first: nothing inside them is markup. Literal text and
@@ -893,7 +919,7 @@ module Rouge
           end
         end
         rule %r/\.\.\./, Punctuation
-        rule TYPOGRAPHY, Name::Constant
+        rule(TYPOGRAPHY) { |m| m[0] == '+-' && behind_escaped_dash? ? plain : token(Name::Constant) }
       end
 
       # The tail of an include directive: its selector, option slots, and
@@ -927,7 +953,7 @@ module Rouge
         # An unfinished margin belongs to the line that goes on here.
         length -= [@unfinished.length, length].min if @unfinished.is_a?(String) && @unfinished.match?(/\A[ \t]+\z/)
         @text_above_piece = @text_above
-        @row_end, @attached, @captionable, @lazy = [@row_end, @attached, @captionable, @lazy].map { |at| at && at - length }
+        @row_end, @attached, @captionable, @lazy, @stanza_start = [@row_end, @attached, @captionable, @lazy, @stanza_start].map { |at| at && at - length }
         @table_attrs = nil
         @quote_end = [@quote_end.first - length, *@quote_end.drop(1)] if @quote_end
         # A quoted line that was cut ends where the rest of it does.
@@ -989,6 +1015,77 @@ module Rouge
         @current_stream.pos += text.bytesize
         lex_inline(text, base)
         @open_text = name if @current_stream.match?(/\n?\z/) && name != :defline
+      end
+
+      # Lex the lines of the line block that is open outside of a quote, from the end
+      # of a line or from its start, up to its closer or a line that neither its item
+      # nor its open +stanza+ takes. Such a line is text whatever it looks like (C2-B-123).
+      def lex_stanzas(stanza = false, at_line_start: false)
+        div = @divs.last
+        # What a `+` attached is not indented.
+        indent = div.floor < div.items ? @items[div.items - 1].indent : -1
+        while (line_end = @current_stream.scan(/(?:[ \t]*\n)+/)) || at_line_start
+          token Text, line_end if line_end
+          stanza &&= line_end.to_s.count("\n") <= (at_line_start ? 0 : 1)
+          at_line_start = false
+          line = @current_stream.check(/[^\n]+/) or break
+          owned = column(line[/\A[ \t]*/]) > indent
+          if owned && closes_div?(line, div.width)
+            scan_groups [Text, Punctuation, Text], /([ \t]*)(:+)([ \t]*)/
+            return close_div
+          end
+          return unless owned || (stanza && lazy_in_stanza?(line))
+
+          if owned && line.match?(/\A[ \t]*%{3}/)
+            scan_groups [Text, Comment::Preproc, Comment], /([ \t]*)(%+)([^\n]*)/
+            lex_comment_block(line[/%+/])
+            return if @open_fence
+
+            at_line_start = @current_stream.pos == line_start_byte
+          elsif !owned && line.match?(COMMENT_LINE)
+            scan_groups [Text, Comment::Preproc, Comment], /([ \t]*)(%%)([^\n]*)/
+          else
+            lex_stanza_line
+            stanza = true
+          end
+        end
+        @open_text = :stanza if @current_stream.eos?
+      end
+
+      def scan_groups(tokens, pattern)
+        @current_stream.scan(pattern)
+        tokens.zip(@current_stream.captures) { |tok, text| token tok, text }
+      end
+
+      # Whether +line+ holds nothing but a colon run that closes a div of +width+.
+      def closes_div?(line, width)
+        (run = line[/\A[ \t]*(:+)[ \t]*\z/, 1]) && run.length >= width
+      end
+
+      # Whether an open stanza takes a line that the item around it does not own (C2-B-024).
+      def lazy_in_stanza?(line)
+        !"\n#{line}".match?(TEXTS.fetch(:indented).first) && !line.match?(/\A[ \t]*>(?= |\z)|#{STANZA_END}/o)
+      end
+
+      # Whether what follows the quote mark just read is a line of a line block.
+      def stanza_line?
+        depth = quote_depth_on_line
+        div = @divs.last
+        return false unless div&.kind == '|' && div.depth == depth
+
+        rest = @current_stream.check(/[^\n]*/)
+        return false if rest.match?(/\A[ \t]*(?:%{3,}|\z)/) || closes_div?(rest, div.width)
+
+        item = @items[div.items - 1] if div.floor < div.items
+        item.nil? || item.depth < depth || @quote_column + column(rest[/\A[ \t]*/]) > item.indent
+      end
+
+      # Lex the rest of a line that stands alone, in which nothing is a comment (C2-B-135).
+      def lex_stanza_line(base = Text)
+        @in_stanza = true
+        lex_inline(@current_stream.scan(/[^\n]*/), base)
+      ensure
+        @in_stanza = false
       end
 
       # Lex text that goes on with a quoted paragraph from above which it was cut:
@@ -1338,6 +1435,12 @@ module Rouge
         stream.pos += 1
       end
 
+      # Whether one dash stands between here and an escaped dash, as in `\--+-`. The
+      # escaped one is text, so the other makes no run with it.
+      def behind_escaped_dash?
+        @content.tokens.last(2) == [[Str::Escape, '\-'], [:plain, '-']]
+      end
+
       # The last match, or +val+, as text that opens nothing.
       def plain(val = @current_stream[0])
         @content.tokens << [:plain, val]
@@ -1628,7 +1731,8 @@ module Rouge
           from = stop < document_bytes.length ? stop : nil
           marks = line[/\A(?:[ \t]*>(?= |$))*/]
           body = line[marks.length..-1]
-          next if body.match?(COMMENT_LINE)
+          # A deeper quote mark opens a quote, even around nothing but a comment.
+          next if marks.count('>') <= depth && body.match?(COMMENT_LINE)
 
           indent = column(body[/\A[ \t]*/]) + [depth, 1].min
           break unless marks.count('>') == depth && indent > floor
@@ -1735,6 +1839,8 @@ module Rouge
       def open_div(width, kind = nil)
         attached = @attached == line_start_byte
         depth = quote_depth_on_line
+        # A block that no `+` attached has left the deeper blockquotes and what they hold.
+        @divs.pop while !attached && @divs.any? && @divs.last.depth > depth
         outer = @divs.last
         outer = outer.outer while outer && outer.depth >= depth
         @divs << Div.new(kind, @items.length, attached ? @items.length : floor, width, depth, outer)
@@ -2056,7 +2162,7 @@ module Rouge
       def lex_code(opener, language)
         sublexer = fence_lexer(language)
         sublexer&.reset!
-        lex_fence("`{#{opener.length},}", sublexer ? Text : Str::Backtick, [Punctuation] * 3) do |body|
+        lex_fence(run_of('`', opener.length), sublexer ? Text : Str::Backtick, [Punctuation] * 3) do |body|
           if sublexer.is_a?(Carve)
             # Carve reads the line below too, so it gets the payload at once.
             delegate sublexer, body
@@ -2070,6 +2176,16 @@ module Rouge
             end
           end
         end
+      end
+
+      # A pattern for a run of at least +length+ times +char+. A regex repeats at most
+      # 100,000 times.
+      def run_of(char, length)
+        "#{char}{#{[length, 100_000].min},}"
+      end
+
+      def lex_comment_block(opener)
+        lex_fence(run_of('%', opener.length), Text, [Text, Comment::Preproc, Comment]) { |body| token Comment, body }
       end
 
       # Lex a fence whose opener line was just read. It ends at a line of nothing
@@ -2090,6 +2206,7 @@ module Rouge
         around.group_by(&:depth).each_value do |(*, item)|
           ends.unshift("(?=#{quote_marks(item.depth)}#{indent_up_to(item.indent - (item.depth.positive? ? 2 : 0))}[^ \\t\\n])")
         end
+        ends.unshift("(?=#{prefix}[ \\t]*#{run_of(':', @divs.last.width)}[ \\t]*$)") if @divs.last&.kind == '|' && @divs.last.depth == depth
         ends.unshift("(?!#{prefix})") if depth.positive?
         read_fence(ends: /^(?:#{ends.join('|')})/, attached_ends: attached_ends, prefix: prefix,
                    tokens: [line_end_token, *closer_tokens], depth: depth, block: block)
@@ -2189,7 +2306,6 @@ module Rouge
         return '(?!)' if width.negative?
 
         full, rest = width.divmod(4)
-        # A regex repeats at most 100,000 times.
         full = [full, 100_000].min
         step = '(?: {4}| {0,3}\t)'
         return " {0,#{rest}}" if full.zero?

@@ -59,4 +59,10 @@ RSpec.describe Rouge::Lexers::Carve do
       expect(large).to be < [small, 0.01].max * 20
     end
   end
+
+  it 'reads a fence, comment or line block opener of any length' do
+    ["`" * 200_000 + "\na\n", "%" * 200_000 + "\na\n", ":" * 200_000 + " |\n%%%\na\n"].each do |source|
+      expect(described_class.new.lex(source).map { |_, value| value }.join).to eq source
+    end
+  end
 end
