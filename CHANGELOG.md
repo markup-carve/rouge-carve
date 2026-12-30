@@ -2,13 +2,30 @@
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-31
+
 ### Fixes
 
-- A line below a quoted paragraph that lacks its quote marks is lexed as part of that paragraph, so `# N` there is no heading and emphasis and code spans run over both lines (#64).
-- A comment-only line ends an open `{>>`, `{#` or `{%`, and no longer keeps a `+` row or the caption of an image from the block above it (#64).
-- A blockquote with indented marks opens headings, tables and fences, and a definition line in a blockquote is text (#64).
-- A caption line that the item of its table, code block or quote does not own is text (#64).
-- A quoted paragraph goes on over the marked lines of the next piece when a host passes a document to `continue_lex` in pieces (#64).
+- Fences marked `escape` or `esc` keep their delimiter characters, and a reused lexer no longer holds the text of earlier documents (#57).
+- Documents with non-ASCII text lex in time proportional to their length (#57).
+- Code spans, emphasis and comments may go on in the next line and no longer leave their block or table cell. Nested brackets in labels and balanced parentheses in link destinations are read as one label or destination (#58).
+- A code fence closes at any indentation and ends with the list item that holds it. A list marker may be followed by any block, and files with CRLF line ends are read like files with LF (#59).
+- A `+` line is an operator only where it continues a list item or a blockquote. A caption needs its block directly above it, and an include directive alone on its line is a block (#60).
+- `Rouge::Lexer.find('carve').demo` returns the packaged demo instead of raising an error (#61).
+- Inline markup in a blockquote runs over all lines of the quoted paragraph. A term ends at the first line that is not indented, and an unindented `+` that attaches code to a list item no longer ends the fence of that item (#63).
+- A line below a quoted paragraph that lacks its quote marks is lexed as part of that paragraph, so `# N` there is no heading and emphasis and code spans run over both lines (#64, #65).
+- A comment-only line ends an open `{>>`, `{#` or `{%`, and no longer keeps a `+` row or the caption of an image from the block above it (#64, #65).
+- A blockquote with indented marks opens headings, tables and fences, and a definition line in a blockquote is text (#64, #65).
+- A caption line that the item of its table, code block or quote does not own is text (#64, #65).
+- A quoted paragraph goes on over the marked lines of the next piece when a host passes a document to `continue_lex` in pieces (#64, #65).
+- Braces that Carve prints as text have no color: `{#id}` behind a heading, `{x}` in running text and the 0.1 comment form `{>> n <<}` (#66).
+- Every line of a line block (`::: |`) is text apart from its closer and comment blocks. Headings, lists and comments in it had block colors, and a line of three backticks turned the rest of the document into code (#68).
+- `+-` behind an escaped hyphen, and a `^` cell in the footer of a table that ends at a quoted comment, are text (#67, #68).
+- A code fence or comment block with more than 100,000 marks in its opener no longer raises a `RegexpError` (#68).
+
+### Improvements
+
+- Cell prefixes such as `|={>}`, the span marks `^` and `<` where they join another cell, raw inline formats such as `{=html}`, `(tm)` and `+-`, and a link definition's title and attributes on lines of their own are highlighted (#66).
 
 ## [0.2.1] - 2026-12-12
 
