@@ -466,7 +466,7 @@ module Rouge
             remember_host(:quote)
             if stanza_line?
               leave_marker
-              lex_quoted_stanza
+              lex_quoted_stanza(quote_depth_on_line)
             elsif state?(:itemstart)
               goto :quotestart
             elsif !state?(:quotestart)
@@ -679,9 +679,11 @@ module Rouge
           name = @open_text
           @open_text = nil
           begun = @line_so_far == :content || @line_so_far.match?(/[^ \t]/)
-          if name == :lazy
+          if %i[lazy quoted_stanza].include?(name)
             # A margin alone does not tell yet whether its line is blank.
-            next lex_lazy(begun) if begun || !(margin = @current_stream.scan(/[ \t]+\z/))
+            if begun || !(margin = @current_stream.scan(/[ \t]+\z/))
+              next name == :lazy ? lex_lazy(begun) : lex_quoted_stanza(@quote_end[1], begun: begun)
+            end
 
             @open_text = name
             next token Text, margin
@@ -1098,25 +1100,33 @@ module Rouge
         @lazy == line_start_byte - 1 && lazy_in_stanza?(mark, rest, depth)
       end
 
-      # Lex the rest of a quoted line of a line block and the lines below it that lack
-      # some of its marks.
-      def lex_quoted_stanza
-        depth = quote_depth_on_line
+      # Lex the rest of a line of a line block in +depth+ blockquotes, if it has +begun+,
+      # and the lines below it that lack some of its marks.
+      def lex_quoted_stanza(depth, begun: true)
         base = TEXTS.fetch(:quoteline).last
-        lex_stanza_line(base)
+        lex_stanza_line(base) if begun
         @lazy_owners = {}
-        while @current_stream.check(/\n((?:[ \t]*>(?= |$))*)([^\n]*)/)
+        while !@current_stream.match?(/\n?\z/) && @current_stream.check(/#{'\n' if begun}((?:[ \t]*>(?= |$))*)([^\n]*)/)
           mark = @current_stream[1]
           line = @current_stream[2]
           break if mark.count('>') >= depth || !lazy_in_stanza?(mark, line, depth)
 
-          token Text, @current_stream.scan(/\n/)
+          token Text, @current_stream.scan(/\n/) if begun
+          begun = true
           mark.scan(/[ \t]+|>/) { |part| token part == '>' ? Punctuation : Text, @current_stream.scan(/#{part}/) }
           lex_stanza_line(mark.empty? ? Text : base, hides_comment: true)
           @quote_line_start = line_start_byte
           @quote_end = [@current_stream.pos, depth]
         end
+        return unless begun
+
         @lazy = @current_stream.pos
+        @open_text = :quoted_stanza if @current_stream.match?(/\n?\z/)
+      end
+
+      # Close the line blocks of the blockquotes that a block on this line has left.
+      def leave_quoted_stanzas
+        @divs.pop while @divs.last&.kind == '|' && @divs.last.depth > quote_depth_on_line
       end
 
       # Lex the rest of a line that stands alone, in which nothing is a comment
@@ -1357,6 +1367,7 @@ module Rouge
       # A comment line is not seen by the rows and captions below it (C2-B-137).
       # It does end the region that a `+` attached a table in.
       def keep_above_comment
+        leave_quoted_stanzas
         above = line_start_byte - 1
         @table_attrs[1] = @current_stream.pos if @table_attrs&.last == above
         @captionable = @current_stream.pos if @captionable == above
@@ -1959,6 +1970,7 @@ module Rouge
         sibling = kind == :item && @marked_line != start && in_quoted_list? && below_text?
         close_items(line_columns(@current_stream.string.byteslice(start...@current_stream.pos))) unless @marked_line == start
         @marked_line = start
+        leave_quoted_stanzas
         depth = quote_depth_on_line
         columns = run.each_char.with_index(at).reject { |char, _| char == ' ' }.map(&:last)
         first = @items.length

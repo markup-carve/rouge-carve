@@ -86,6 +86,21 @@ RSpec.describe Rouge::Lexers::Carve do
     end
   end
 
+  it 'goes on in the next piece within a quote' do
+    source = "> ::: |\n> one %% two\n- b %% c\n> - d\n> :::\n# e\n"
+    (source.index('one')..source.index("> :::\n#")).each do |cut|
+      next if source[0...cut].match?(/\n[> ]+\z/)
+
+      expect(headings(source[0...cut], source[cut..-1]).last.to_s).to end_with('e'), cut.inspect
+      expect(lex(source[0...cut], source[cut..-1]).map(&:first)).not_to include('Comment') unless source[cut - 1] == '%'
+    end
+  end
+
+  it 'leaves an empty line block when its quote has ended' do
+    expect(headings("> ::: |\n%% c\n> # a\n")).to eq ['a']
+    expect(lex("> ::: |\n- > ::: |\nb\n").count { |token| token == %w[Operator |] }).to eq 2
+  end
+
   it 'keeps blocks in the other layout forms' do
     expect(headings("::: \\\n# a\n:::\n\n::: >\n# b\n:::\n")).to eq %w[a b]
   end
