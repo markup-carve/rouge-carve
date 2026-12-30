@@ -1,0 +1,2 @@
+# Merges without a changelog entry, one per line: `<number>: <reason>`.
+56: changes only script/corpus.rb, which the gem does not contain
