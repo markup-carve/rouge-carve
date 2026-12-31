@@ -1899,11 +1899,11 @@ module Rouge
         @divs << Div.new(kind, @items.length, attached ? @items.length : floor, width, depth, outer)
       end
 
-      # A figure takes a caption, and what is attached to an item stays in it.
+      # A figure or a fenced blockquote takes a caption, and what is attached to an item stays in it.
       def close_div
         div = @divs.pop
         @items.pop(@items.length - div.items)
-        allow_caption(false, div.floor) if div.kind == 'figure'
+        allow_caption(false, div.floor) if ['figure', '>'].include?(div.kind)
       end
 
       # Whether a list item is the innermost open container.
