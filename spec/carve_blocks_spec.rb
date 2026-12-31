@@ -142,7 +142,7 @@ RSpec.describe Rouge::Lexers::Carve do
 
   it 'attaches a caption to the block directly above it (C2-B-147)' do
     [
-      "| a |\n", "```\nx\n```\n", "![a](b)\n", "$$`x`\n", "> q\n", "> q\nlazy\n", "> ```\n> x\n> ```\n", "::: figure\na\n:::\n",
+      "| a |\n", "```\nx\n```\n", "![a](b)\n", "$$`x`\n", "> q\n", "> q\nlazy\n", "> ```\n> x\n> ```\n", "::: figure\na\n:::\n", "::: >\na\n:::\n",
       "{{ a.rb @code }}\n", "| a |\n%% c\n"
     ].each do |host|
       expect(scoped("#{host}^ cap\n", 'Generic.Subheading')).to eq(['cap']), host
@@ -404,7 +404,7 @@ RSpec.describe Rouge::Lexers::Carve do
   it 'reads a caption only where the item of its block goes on' do
     expect(lex("- | a |\n^ c\n").last).to eq ['Text', "\n^ c\n"]
     ["- | a |\n^ c\n", "1. ```\n   x\n   ```\n^ c\n", "- - | a |\n  ^ c\n", "> - | a |\n> ^ c\n", "- > | a |\n^ c\n", "- > a\n^ c\n",
-     ":: t\n: | a |\n^ c\n", "- {{ a @code }}\n^ c\n", "- ::: figure\n  a\n  :::\n^ c\n", "- a\n+\n- | x |\n^ c\n", "> - ![a](b)\n> ^ c\n",
+     ":: t\n: | a |\n^ c\n", "- {{ a @code }}\n^ c\n", "- ::: figure\n  a\n  :::\n^ c\n", "- ::: >\n  a\n  :::\n^ c\n", "- a\n+\n- | x |\n^ c\n", "> - ![a](b)\n> ^ c\n",
      "- > | a |\n> ^ c\n", "| a |\n> ^ c\n"].each do |source|
       expect(scoped(source, 'Generic.Subheading')).to be_empty, source
     end

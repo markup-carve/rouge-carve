@@ -10,7 +10,7 @@
 - Documents with non-ASCII text lex in time proportional to their length (#57).
 - Code spans, emphasis and comments may go on in the next line and no longer leave their block or table cell. Nested brackets in labels and balanced parentheses in link destinations are read as one label or destination (#58).
 - A code fence closes at any indentation and ends with the list item that holds it. A list marker may be followed by any block, and files with CRLF line ends are read like files with LF (#59).
-- A `+` line is an operator only where it continues a list item or a blockquote. A caption needs its block directly above it, and an include directive alone on its line is a block (#60).
+- A `+` line is an operator only where it continues a list item or a blockquote. A caption needs its block directly above it, which can be a `::: >` quote, and an include directive alone on its line is a block (#60, #70).
 - `Rouge::Lexer.find('carve').demo` returns the packaged demo instead of raising an error (#61).
 - Inline markup in a blockquote runs over all lines of the quoted paragraph. A term ends at the first line that is not indented, and an unindented `+` that attaches code to a list item no longer ends the fence of that item (#63).
 - A line below a quoted paragraph that lacks its quote marks is lexed as part of that paragraph, so `# N` there is no heading and emphasis and code spans run over both lines (#64, #65).
